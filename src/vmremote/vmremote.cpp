@@ -9,6 +9,22 @@ constexpr wchar_t kUninstallKey[] =
     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:Voicemeeter {17359A74-1236-5467}";
 constexpr wchar_t kDllName[] = L"VoicemeeterRemote64.dll";
 
+#define VMREMOTE_OPTIONAL_ENTRY_POINTS(X) \
+  X(VBVMR_RunVoicemeeter)                 \
+  X(VBVMR_GetLevel)                       \
+  X(VBVMR_GetMidiMessage)                 \
+  X(VBVMR_SendMidiMessage)                \
+  X(VBVMR_Output_GetDeviceNumber)         \
+  X(VBVMR_Output_GetDeviceDescA)          \
+  X(VBVMR_Output_GetDeviceDescW)          \
+  X(VBVMR_Input_GetDeviceNumber)          \
+  X(VBVMR_Input_GetDeviceDescA)           \
+  X(VBVMR_Input_GetDeviceDescW)           \
+  X(VBVMR_MacroButton_IsDirty)            \
+  X(VBVMR_MacroButton_GetStatus)          \
+  X(VBVMR_MacroButton_SetStatus)          \
+  X(VBVMR_SetCustomButton)
+
 std::optional<std::wstring> read_uninstall_string(REGSAM view) {
   HKEY key = nullptr;
   if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kUninstallKey, 0, KEY_READ | view, &key) != ERROR_SUCCESS)
@@ -68,39 +84,29 @@ bool Library::load(const std::filesystem::path& install_dir, std::string& error)
   }
 
   std::string missing;
-#define VMREMOTE_RESOLVE(fn) resolve(module_, #fn, api_.fn, missing)
-  VMREMOTE_RESOLVE(VBVMR_Login);
-  VMREMOTE_RESOLVE(VBVMR_Logout);
-  VMREMOTE_RESOLVE(VBVMR_RunVoicemeeter);
-  VMREMOTE_RESOLVE(VBVMR_GetVoicemeeterType);
-  VMREMOTE_RESOLVE(VBVMR_GetVoicemeeterVersion);
-  VMREMOTE_RESOLVE(VBVMR_IsParametersDirty);
-  VMREMOTE_RESOLVE(VBVMR_GetParameterFloat);
-  VMREMOTE_RESOLVE(VBVMR_GetParameterStringA);
-  VMREMOTE_RESOLVE(VBVMR_GetParameterStringW);
-  VMREMOTE_RESOLVE(VBVMR_GetLevel);
-  VMREMOTE_RESOLVE(VBVMR_GetMidiMessage);
-  VMREMOTE_RESOLVE(VBVMR_SendMidiMessage);
-  VMREMOTE_RESOLVE(VBVMR_SetParameterFloat);
-  VMREMOTE_RESOLVE(VBVMR_SetParameters);
-  VMREMOTE_RESOLVE(VBVMR_SetParametersW);
-  VMREMOTE_RESOLVE(VBVMR_SetParameterStringA);
-  VMREMOTE_RESOLVE(VBVMR_SetParameterStringW);
-  VMREMOTE_RESOLVE(VBVMR_Output_GetDeviceNumber);
-  VMREMOTE_RESOLVE(VBVMR_Output_GetDeviceDescA);
-  VMREMOTE_RESOLVE(VBVMR_Output_GetDeviceDescW);
-  VMREMOTE_RESOLVE(VBVMR_Input_GetDeviceNumber);
-  VMREMOTE_RESOLVE(VBVMR_Input_GetDeviceDescA);
-  VMREMOTE_RESOLVE(VBVMR_Input_GetDeviceDescW);
-  VMREMOTE_RESOLVE(VBVMR_AudioCallbackRegister);
-  VMREMOTE_RESOLVE(VBVMR_AudioCallbackStart);
-  VMREMOTE_RESOLVE(VBVMR_AudioCallbackStop);
-  VMREMOTE_RESOLVE(VBVMR_AudioCallbackUnregister);
-  VMREMOTE_RESOLVE(VBVMR_MacroButton_IsDirty);
-  VMREMOTE_RESOLVE(VBVMR_MacroButton_GetStatus);
-  VMREMOTE_RESOLVE(VBVMR_MacroButton_SetStatus);
-#undef VMREMOTE_RESOLVE
-  resolve_optional(module_, "VBVMR_SetCustomButton", api_.VBVMR_SetCustomButton);
+#define VMREMOTE_REQUIRE(fn) resolve(module_, #fn, api_.fn, missing)
+  VMREMOTE_REQUIRE(VBVMR_Login);
+  VMREMOTE_REQUIRE(VBVMR_Logout);
+  VMREMOTE_REQUIRE(VBVMR_GetVoicemeeterType);
+  VMREMOTE_REQUIRE(VBVMR_GetVoicemeeterVersion);
+  VMREMOTE_REQUIRE(VBVMR_IsParametersDirty);
+  VMREMOTE_REQUIRE(VBVMR_GetParameterFloat);
+  VMREMOTE_REQUIRE(VBVMR_GetParameterStringA);
+  VMREMOTE_REQUIRE(VBVMR_GetParameterStringW);
+  VMREMOTE_REQUIRE(VBVMR_SetParameterFloat);
+  VMREMOTE_REQUIRE(VBVMR_SetParameters);
+  VMREMOTE_REQUIRE(VBVMR_SetParametersW);
+  VMREMOTE_REQUIRE(VBVMR_SetParameterStringA);
+  VMREMOTE_REQUIRE(VBVMR_SetParameterStringW);
+  VMREMOTE_REQUIRE(VBVMR_AudioCallbackRegister);
+  VMREMOTE_REQUIRE(VBVMR_AudioCallbackStart);
+  VMREMOTE_REQUIRE(VBVMR_AudioCallbackStop);
+  VMREMOTE_REQUIRE(VBVMR_AudioCallbackUnregister);
+#undef VMREMOTE_REQUIRE
+
+#define VMREMOTE_OPTIONAL(fn) resolve_optional(module_, #fn, api_.fn);
+  VMREMOTE_OPTIONAL_ENTRY_POINTS(VMREMOTE_OPTIONAL)
+#undef VMREMOTE_OPTIONAL
 
   if (!missing.empty()) {
     error = dll_path_.string() + " lacks entry points: " + missing;
@@ -108,6 +114,32 @@ bool Library::load(const std::filesystem::path& install_dir, std::string& error)
     return false;
   }
   return true;
+}
+
+std::vector<std::string> Library::missing_optional() const {
+  std::vector<std::string> names;
+#define VMREMOTE_CHECK(fn) \
+  if (api_.fn == nullptr) names.push_back(#fn);
+  VMREMOTE_OPTIONAL_ENTRY_POINTS(VMREMOTE_CHECK)
+#undef VMREMOTE_CHECK
+  return names;
+}
+
+std::optional<std::string> file_version(const std::filesystem::path& file) {
+  DWORD handle = 0;
+  const DWORD size = GetFileVersionInfoSizeW(file.c_str(), &handle);
+  if (size == 0) return std::nullopt;
+  std::vector<unsigned char> data(size);
+  if (!GetFileVersionInfoW(file.c_str(), 0, size, data.data())) return std::nullopt;
+  VS_FIXEDFILEINFO* info = nullptr;
+  UINT length = 0;
+  if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &length) ||
+      length < sizeof(VS_FIXEDFILEINFO))
+    return std::nullopt;
+  return std::to_string(HIWORD(info->dwFileVersionMS)) + "." +
+         std::to_string(LOWORD(info->dwFileVersionMS)) + "." +
+         std::to_string(HIWORD(info->dwFileVersionLS)) + "." +
+         std::to_string(LOWORD(info->dwFileVersionLS));
 }
 
 void Library::unload() {
