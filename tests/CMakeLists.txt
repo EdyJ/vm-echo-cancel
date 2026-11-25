@@ -1,0 +1,4 @@
+add_executable(vmremote_load vmremote_load.cpp)
+target_link_libraries(vmremote_load PRIVATE vmremote)
+add_test(NAME vmremote_load COMMAND vmremote_load)
+set_tests_properties(vmremote_load PROPERTIES SKIP_RETURN_CODE 77)

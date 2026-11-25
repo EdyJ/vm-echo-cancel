@@ -15,3 +15,6 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
 add_compile_options(/W4 /permissive- /utf-8)
 
 enable_testing()
+
+add_subdirectory(src/vmremote)
+add_subdirectory(tests)
