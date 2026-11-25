@@ -8,13 +8,16 @@ System-wide acoustic echo cancellation as a VoiceMeeter add-on: the mic strip ru
 - Python 3.10 or later, as `python` on PATH
 - git on PATH
 - Network access for the first build (pip packages, webrtc-audio-processing, abseil)
+- A checkout path of at most 100 characters: the dependency build's object paths add about 145, and MSVC fails past 260
 
 CMake, Meson and Ninja are installed into `.venv` at the versions pinned in `requirements.txt`.
 
 ## Build and test
 
+From the repository root, in cmd or PowerShell:
+
 ```
-build.cmd
+.\build.cmd
 ```
 
 This creates `.venv`, installs the pinned tools, then runs `cmake --workflow --preset smoke`: configure (`build/`), build Release, run the tests.

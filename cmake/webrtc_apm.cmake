@@ -29,8 +29,10 @@ if(NOT CMAKE_CXX_COMPILER MATCHES "/MSVC/([0-9.]+)/bin/")
 endif()
 set(_vctools_version "${CMAKE_MATCH_1}")
 
-set(_apm_root "${CMAKE_BINARY_DIR}/_deps/webrtc-apm")
-set(_apm_install "${_apm_root}/install")
+# Short directory names: Meson's object paths under bld/ reach about 130 characters, and cl.exe
+# fails past MAX_PATH.
+set(_apm_root "${CMAKE_BINARY_DIR}/apm")
+set(_apm_install "${_apm_root}/out")
 set(_apm_library "${_apm_install}/lib/libwebrtc-audio-processing-2.a")
 file(TO_NATIVE_PATH "${CMAKE_CURRENT_LIST_DIR}/msvc_env.cmd" _msvc_env_cmd)
 
@@ -44,13 +46,17 @@ set(_in_msvc_env
 
 # GIT_CEILING_DIRECTORIES keeps git apply from treating the extracted tree as part of this repo.
 ExternalProject_Add(webrtc_apm_build
-  PREFIX "${_apm_root}"
+  DOWNLOAD_DIR "${_apm_root}/dl"
+  SOURCE_DIR "${_apm_root}/src"
+  BINARY_DIR "${_apm_root}/bld"
   INSTALL_DIR "${_apm_install}"
+  STAMP_DIR "${_apm_root}/stamp"
+  TMP_DIR "${_apm_root}/tmp"
   URL "${WEBRTC_APM_URL}"
   URL_HASH SHA256=${WEBRTC_APM_SHA256}
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   PATCH_COMMAND
-    "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${_apm_root}/src"
+    "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${_apm_root}"
     "${GIT_EXECUTABLE}" apply -p1
       "${CMAKE_CURRENT_LIST_DIR}/patches/0001-msvc-cxx17-designated-initializers.patch"
   CONFIGURE_COMMAND
