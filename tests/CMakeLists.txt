@@ -6,6 +6,10 @@ add_executable(spsc_ring spsc_ring_test.cpp)
 target_link_libraries(spsc_ring PRIVATE vmec_common)
 add_test(NAME spsc_ring COMMAND spsc_ring)
 
+add_executable(wav_writer wav_writer_test.cpp)
+target_link_libraries(wav_writer PRIVATE vmec_common)
+add_test(NAME wav_writer COMMAND wav_writer)
+
 add_executable(vmremote_load vmremote_load.cpp)
 target_link_libraries(vmremote_load PRIVATE vmremote)
 add_test(NAME vmremote_load COMMAND vmremote_load)

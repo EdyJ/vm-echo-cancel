@@ -1,2 +1,2 @@
-add_library(vmec_common INTERFACE)
-target_include_directories(vmec_common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+add_library(vmec_common STATIC spsc_ring.h wav_writer.cpp wav_writer.h)
+target_include_directories(vmec_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
