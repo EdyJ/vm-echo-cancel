@@ -1,0 +1,62 @@
+MSVC rejects designated initializers below /std:c++20 (C7555). Use positional
+aggregate initialization; every initializer list is already in declaration order.
+
+diff --git a/webrtc/modules/audio_processing/agc2/input_volume_stats_reporter.cc b/webrtc/modules/audio_processing/agc2/input_volume_stats_reporter.cc
+index 05624b1..4286660 100644
+--- a/webrtc/modules/audio_processing/agc2/input_volume_stats_reporter.cc
++++ b/webrtc/modules/audio_processing/agc2/input_volume_stats_reporter.cc
+@@ -86,13 +86,13 @@ metrics::Histogram* CreateAverageHistogram(InputVolumeType input_volume_type,
+ 
+ InputVolumeStatsReporter::InputVolumeStatsReporter(InputVolumeType type)
+     : histograms_(
+-          {.on_volume_change = CreateVolumeHistogram(type),
+-           .decrease_rate = CreateRateHistogram(type, "DecreaseRate"),
+-           .decrease_average = CreateAverageHistogram(type, "DecreaseAverage"),
+-           .increase_rate = CreateRateHistogram(type, "IncreaseRate"),
+-           .increase_average = CreateAverageHistogram(type, "IncreaseAverage"),
+-           .update_rate = CreateRateHistogram(type, "UpdateRate"),
+-           .update_average = CreateAverageHistogram(type, "UpdateAverage")}),
++          {/*on_volume_change=*/CreateVolumeHistogram(type),
++           /*decrease_rate=*/CreateRateHistogram(type, "DecreaseRate"),
++           /*decrease_average=*/CreateAverageHistogram(type, "DecreaseAverage"),
++           /*increase_rate=*/CreateRateHistogram(type, "IncreaseRate"),
++           /*increase_average=*/CreateAverageHistogram(type, "IncreaseAverage"),
++           /*update_rate=*/CreateRateHistogram(type, "UpdateRate"),
++           /*update_average=*/CreateAverageHistogram(type, "UpdateAverage")}),
+       cannot_log_stats_(!histograms_.AllPointersSet()) {
+   if (cannot_log_stats_) {
+     RTC_LOG(LS_WARNING) << "Will not log any `" << MetricNamePrefix(type)
+diff --git a/webrtc/modules/audio_processing/gain_controller2.cc b/webrtc/modules/audio_processing/gain_controller2.cc
+index b8f72ce..d64db04 100644
+--- a/webrtc/modules/audio_processing/gain_controller2.cc
++++ b/webrtc/modules/audio_processing/gain_controller2.cc
+@@ -215,8 +215,8 @@ void GainController2::Process(std::optional<float> speech_probability,
+     speech_level_estimator_->Update(
+         audio_levels.rms_dbfs, audio_levels.peak_dbfs, *speech_probability);
+     speech_level =
+-        SpeechLevel{.is_confident = speech_level_estimator_->is_confident(),
+-                    .rms_dbfs = speech_level_estimator_->level_dbfs()};
++        SpeechLevel{/*is_confident=*/speech_level_estimator_->is_confident(),
++                    /*rms_dbfs=*/speech_level_estimator_->level_dbfs()};
+   }
+ 
+   // Update the recommended input volume.
+@@ -245,12 +245,12 @@ void GainController2::Process(std::optional<float> speech_probability,
+     data_dumper_.DumpRaw("agc2_limiter_envelope_dbfs", limiter_envelope_dbfs);
+     RTC_DCHECK(noise_rms_dbfs.has_value());
+     adaptive_digital_controller_->Process(
+-        /*info=*/{.speech_probability = *speech_probability,
+-                  .speech_level_dbfs = speech_level->rms_dbfs,
+-                  .speech_level_reliable = speech_level->is_confident,
+-                  .noise_rms_dbfs = *noise_rms_dbfs,
+-                  .headroom_db = headroom_db,
+-                  .limiter_envelope_dbfs = limiter_envelope_dbfs},
++        /*info=*/{/*speech_probability=*/*speech_probability,
++                  /*speech_level_dbfs=*/speech_level->rms_dbfs,
++                  /*speech_level_reliable=*/speech_level->is_confident,
++                  /*noise_rms_dbfs=*/*noise_rms_dbfs,
++                  /*headroom_db=*/headroom_db,
++                  /*limiter_envelope_dbfs=*/limiter_envelope_dbfs},
+         float_frame);
+   }
+ 
