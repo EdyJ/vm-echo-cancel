@@ -1,5 +1,5 @@
 add_library(vmremote STATIC vmremote.cpp vmremote.h)
 target_include_directories(vmremote PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(vmremote SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/voicemeeter)
-target_compile_definitions(vmremote PUBLIC UNICODE _UNICODE)
+target_compile_definitions(vmremote PUBLIC UNICODE _UNICODE NOMINMAX)
 target_link_libraries(vmremote PUBLIC advapi32 version)

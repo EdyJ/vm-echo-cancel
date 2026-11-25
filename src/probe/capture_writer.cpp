@@ -1,0 +1,289 @@
+#include "capture_writer.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+namespace probe {
+namespace {
+
+constexpr DWORD kPollMs = 10;
+constexpr DWORD kFlushMs = 1000;
+constexpr size_t kMaxFillEntries = 1000;
+constexpr const char* kStreamFile[2] = {"mic", "ref"};
+
+std::string json_string(const std::string& s) {
+  std::string out = "\"";
+  for (const char ch : s) {
+    switch (ch) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      default:
+        if (static_cast<unsigned char>(ch) < 0x20) {
+          char escaped[8];
+          std::snprintf(escaped, sizeof(escaped), "\\u%04x", ch);
+          out += escaped;
+        } else {
+          out += ch;
+        }
+    }
+  }
+  return out + "\"";
+}
+
+// UTC wall-clock time of a QueryPerformanceCounter value in the recent past, ISO 8601 with ms.
+std::string utc_of_qpc(int64_t qpc, int64_t frequency) {
+  FILETIME now_ft;
+  LARGE_INTEGER now_qpc;
+  GetSystemTimePreciseAsFileTime(&now_ft);
+  QueryPerformanceCounter(&now_qpc);
+  ULARGE_INTEGER t;
+  t.LowPart = now_ft.dwLowDateTime;
+  t.HighPart = now_ft.dwHighDateTime;
+  t.QuadPart -= (now_qpc.QuadPart - qpc) * 10'000'000 / frequency;
+  FILETIME ft{t.LowPart, t.HighPart};
+  SYSTEMTIME st;
+  FileTimeToSystemTime(&ft, &st);
+  char text[32];
+  std::snprintf(text, sizeof(text), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", st.wYear, st.wMonth,
+                st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+  return text;
+}
+
+}  // namespace
+
+CaptureWriter::CaptureWriter(Probe& probe, CaptureInfo info) : probe_(probe), info_(std::move(info)) {
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  qpc_frequency_ = f.QuadPart;
+}
+
+CaptureWriter::~CaptureWriter() { stop(); }
+
+void CaptureWriter::start() { thread_ = std::thread([this] { run(); }); }
+
+void CaptureWriter::stop() {
+  stop_.store(true, std::memory_order_release);
+  if (thread_.joinable()) thread_.join();
+}
+
+void CaptureWriter::run() {
+  vmec::SpscRing<AudioBlock>& ring = *probe_.audio();
+  ULONGLONG last_flush = GetTickCount64();
+  for (;;) {
+    const bool stopping = stop_.load(std::memory_order_acquire);
+    while (const AudioBlock* block = ring.front()) {
+      if (!failed()) handle(*block);
+      ring.pop();
+    }
+    if (stopping) break;
+    if (segment_ != nullptr && GetTickCount64() - last_flush >= kFlushMs) {
+      last_flush = GetTickCount64();
+      if (!segment_->wav[0].update_header() || !segment_->wav[1].update_header())
+        fail("cannot update WAV headers of " + segment_->name);
+      write_sidecar(false);
+    }
+    Sleep(kPollMs);
+  }
+  close_segment();
+}
+
+void CaptureWriter::handle(const AudioBlock& block) {
+  if (segment_ != nullptr &&
+      (block.segment != segment_->id || block.sample_rate != segment_->sample_rate ||
+       block.frames != segment_->frames_per_call))
+    close_segment();
+  if (segment_ == nullptr && !open_segment(block)) return;
+  Segment& seg = *segment_;
+  const int s = static_cast<int>(block.stream);
+
+  if (block.cycle != seg.current_cycle) {
+    end_cycle();
+    seg.current_cycle = block.cycle;
+  }
+  if (!seg.cycle_seen[0] && !seg.cycle_seen[1]) {
+    ++seg.cycles;
+    ++(block.stream == Stream::In ? seg.in_first : seg.out_first);
+  }
+  seg.cycle_seen[s] = true;
+  ++seg.nnn[block.nnn];
+  seg.ring_drops = block.ring_drops;
+  seg.oversize = block.oversize;
+
+  const uint64_t target = (block.cycle - seg.first_cycle) * seg.frames_per_call;
+  const uint64_t written = seg.wav[s].frames_written();
+  if (written > target) {
+    ++seg.duplicate_blocks;
+    return;
+  }
+  if (written < target && !zero_fill(block.stream, target - written, "missing block")) return;
+
+  if (!seg.has_position_origin[s]) {
+    seg.position_origin[s] = block.position - target;
+    seg.has_position_origin[s] = true;
+  } else if (block.position - seg.position_origin[s] != target) {
+    ++seg.position_mismatches;
+  }
+
+  const float* planes[kCaptureChannels] = {block.samples[0], block.samples[1]};
+  if (!seg.wav[s].write(planes, block.frames)) {
+    fail("cannot write " + seg.wav[s].path().string());
+    return;
+  }
+  const uint64_t frames = std::min(seg.wav[0].frames_written(), seg.wav[1].frames_written());
+  seconds_.store(seconds_closed_ + static_cast<double>(frames) / seg.sample_rate,
+                 std::memory_order_relaxed);
+}
+
+bool CaptureWriter::open_segment(const AudioBlock& block) {
+  auto seg = std::make_unique<Segment>();
+  seg->id = block.segment;
+  seg->file_index = ++files_opened_;
+  seg->name = info_.base_name;
+  if (seg->file_index > 1) seg->name += "_" + std::to_string(seg->file_index);
+  seg->sample_rate = block.sample_rate;
+  seg->frames_per_call = block.frames;
+  seg->first_cycle = block.cycle;
+  seg->current_cycle = block.cycle;
+  seg->start_qpc = block.qpc;
+  seg->start_utc = utc_of_qpc(block.qpc, qpc_frequency_);
+
+  for (int s = 0; s < 2; ++s) {
+    std::string error;
+    const auto path = info_.out_dir / (seg->name + "_" + kStreamFile[s] + ".wav");
+    if (!seg->wav[s].open(path, block.sample_rate, kCaptureChannels, error)) {
+      fail(error);
+      return false;
+    }
+  }
+  std::printf("capture: recording %s_{mic,ref}.wav (%d Hz, %d samples per call)\n",
+              seg->name.c_str(), seg->sample_rate, seg->frames_per_call);
+  std::fflush(stdout);
+  segment_ = std::move(seg);
+  return true;
+}
+
+void CaptureWriter::end_cycle() {
+  Segment& seg = *segment_;
+  if (seg.cycle_seen[0] != seg.cycle_seen[1]) ++seg.incomplete_cycles;
+  seg.cycle_seen[0] = seg.cycle_seen[1] = false;
+}
+
+bool CaptureWriter::zero_fill(Stream stream, uint64_t frames, const char* reason) {
+  Segment& seg = *segment_;
+  const int s = static_cast<int>(stream);
+  if (seg.fills.size() < kMaxFillEntries)
+    seg.fills.push_back({stream, seg.wav[s].frames_written(), frames, reason});
+  else
+    ++seg.fills_omitted;
+  seg.fill_frames[s] += frames;
+  if (!seg.wav[s].write_silence(frames)) {
+    fail("cannot write " + seg.wav[s].path().string());
+    return false;
+  }
+  return true;
+}
+
+void CaptureWriter::close_segment() {
+  if (segment_ == nullptr) return;
+  Segment& seg = *segment_;
+  end_cycle();
+  if (!failed()) {
+    const uint64_t length = std::max(seg.wav[0].frames_written(), seg.wav[1].frames_written());
+    for (int s = 0; s < 2; ++s) {
+      const uint64_t written = seg.wav[s].frames_written();
+      if (written < length) zero_fill(static_cast<Stream>(s), length - written, "end padding");
+    }
+  }
+  for (int s = 0; s < 2; ++s)
+    if (!seg.wav[s].close()) fail("cannot finalize " + seg.wav[s].path().string());
+  write_sidecar(true);
+
+  const double seconds = static_cast<double>(seg.wav[0].frames_written()) / seg.sample_rate;
+  seconds_closed_ += seconds;
+  seconds_.store(seconds_closed_, std::memory_order_relaxed);
+  std::printf("capture: closed %s, %.1f s, %llu zero-filled mic / %llu ref samples\n",
+              seg.name.c_str(), seconds, static_cast<unsigned long long>(seg.fill_frames[0]),
+              static_cast<unsigned long long>(seg.fill_frames[1]));
+  std::fflush(stdout);
+  segment_.reset();
+}
+
+void CaptureWriter::write_sidecar(bool final) {
+  const Segment& seg = *segment_;
+  const bool in_first = seg.in_first >= seg.out_first;
+  const char* order = seg.in_first > 0 && seg.out_first > 0 ? "mixed" : in_first ? "IN,OUT" : "OUT,IN";
+
+  std::ostringstream j;
+  j << "{\n";
+  j << "  \"format\": 1,\n";
+  j << "  \"complete\": " << (final ? "true" : "false") << ",\n";
+  j << "  \"files\": {\"mic\": " << json_string(seg.wav[0].path().filename().string())
+    << ", \"ref\": " << json_string(seg.wav[1].path().filename().string()) << "},\n";
+  j << "  \"channels\": {\"mic\": \"strip 1 L/R, input insert channels 0-1\", "
+       "\"ref\": \"bus A1 L/R, output insert channels 0-1\"},\n";
+  j << "  \"voicemeeter\": {\"type\": " << json_string(info_.voicemeeter_type)
+    << ", \"version\": " << json_string(info_.voicemeeter_version)
+    << ", \"remote_dll\": " << json_string(info_.remote_dll)
+    << ", \"remote_dll_version\": " << json_string(info_.remote_dll_version) << "},\n";
+  j << "  \"sample_rate\": " << seg.sample_rate << ",\n";
+  j << "  \"samples_per_call\": " << seg.frames_per_call << ",\n";
+  j << "  \"frames\": " << std::min(seg.wav[0].frames_written(), seg.wav[1].frames_written())
+    << ",\n";
+  j << "  \"start\": {\"qpc\": " << seg.start_qpc << ", \"qpc_frequency\": " << qpc_frequency_
+    << ", \"utc\": " << json_string(seg.start_utc) << "},\n";
+  j << "  \"alignment\": {\n";
+  j << "    \"basis\": \"mic[n] and ref[n] come from the same engine cycle\",\n";
+  j << "    \"mic_to_ref_offset_samples\": 0,\n";
+  j << "    \"cycle_order\": " << json_string(order) << ",\n";
+  j << "    \"cycles\": " << seg.cycles << ",\n";
+  j << "    \"in_first_cycles\": " << seg.in_first << ",\n";
+  j << "    \"out_first_cycles\": " << seg.out_first << ",\n";
+  j << "    \"incomplete_cycles\": " << seg.incomplete_cycles << ",\n";
+  j << "    \"live_ref_delay_samples\": " << (in_first ? seg.frames_per_call : 0) << ",\n";
+  j << "    \"live_ref_delay_basis\": \"the input insert sees the latest A1 block delivered before "
+       "it; replay ref delayed by this many samples\",\n";
+  j << "    \"position_mismatches\": " << seg.position_mismatches << ",\n";
+  j << "    \"duplicate_blocks\": " << seg.duplicate_blocks << "\n";
+  j << "  },\n";
+  j << "  \"nnn\": {";
+  for (auto it = seg.nnn.begin(); it != seg.nnn.end(); ++it)
+    j << (it == seg.nnn.begin() ? "" : ", ") << "\"" << it->first << "\": " << it->second;
+  j << "},\n";
+  j << "  \"drops\": {\"audio_ring_full\": " << seg.ring_drops
+    << ", \"oversize_blocks\": " << seg.oversize << "},\n";
+  j << "  \"zero_fill_samples\": {\"mic\": " << seg.fill_frames[0]
+    << ", \"ref\": " << seg.fill_frames[1] << "},\n";
+  j << "  \"zero_fill_entries_omitted\": " << seg.fills_omitted << ",\n";
+  j << "  \"zero_fill\": [";
+  for (size_t i = 0; i < seg.fills.size(); ++i) {
+    const ZeroFill& f = seg.fills[i];
+    j << (i == 0 ? "\n" : ",\n") << "    {\"stream\": \"" << kStreamFile[static_cast<int>(f.stream)]
+      << "\", \"position\": " << f.position << ", \"samples\": " << f.frames
+      << ", \"reason\": \"" << f.reason << "\"}";
+  }
+  j << (seg.fills.empty() ? "" : "\n  ") << "],\n";
+  j << "  \"insert_test\": " << (info_.insert_test ? "true" : "false") << "\n";
+  j << "}\n";
+
+  const auto path = info_.out_dir / (seg.name + ".json");
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << j.str();
+  if (!out) fail("cannot write " + path.string());
+}
+
+void CaptureWriter::fail(const std::string& message) {
+  if (!failed_.exchange(true)) {
+    std::fprintf(stderr, "capture: %s; recording stopped\n", message.c_str());
+    std::fflush(stderr);
+  }
+}
+
+}  // namespace probe

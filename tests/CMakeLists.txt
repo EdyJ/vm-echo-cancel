@@ -10,6 +10,10 @@ add_executable(wav_writer wav_writer_test.cpp)
 target_link_libraries(wav_writer PRIVATE vmec_common)
 add_test(NAME wav_writer COMMAND wav_writer)
 
+add_executable(probe_capture probe_capture_test.cpp)
+target_link_libraries(probe_capture PRIVATE vm_probe_core)
+add_test(NAME probe_capture COMMAND probe_capture)
+
 add_executable(vmremote_load vmremote_load.cpp)
 target_link_libraries(vmremote_load PRIVATE vmremote)
 add_test(NAME vmremote_load COMMAND vmremote_load)
