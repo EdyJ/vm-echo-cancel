@@ -5,7 +5,8 @@
 // - capture: cycles dropped because the audio ring was full become zeros at the right position in
 //   both files, every other sample lands at (cycle * samples per call + n), and the files end at
 //   the same length;
-// - sidecar: drop, zero-fill and order fields.
+// - sidecar: drop, zero-fill and order fields, and the pause before the late cycles as a
+//   discontinuity.
 
 #include "capture_writer.h"
 #include "probe.h"
@@ -163,7 +164,9 @@ int main() {
             ", \"ref\": " + std::to_string((kDroppedCycles + 1) * kFrames) + "}",
         std::string("\"cycle_order\": \"IN,OUT\""), std::string("\"incomplete_cycles\": 1"),
         std::string("\"live_ref_delay_samples\": 512"), std::string("\"position_mismatches\": 0"),
-        std::string("\"reason\": \"end padding\"")}) {
+        std::string("\"reason\": \"end padding\""),
+        "\"discontinuities\": [\n    {\"position\": " +
+            std::to_string((kAcceptedCycles + kDroppedCycles) * kFrames) + ","}) {
     if (json.find(field) == std::string::npos) {
       std::printf("FAIL: sidecar lacks %s\n", field.c_str());
       g_ok = false;

@@ -21,6 +21,7 @@ struct CaptureInfo {
   std::string voicemeeter_version;
   std::string remote_dll;
   std::string remote_dll_version;
+  std::string patch_insert;  // strip 1 L, R
   bool insert_test = false;
 };
 
@@ -51,6 +52,11 @@ class CaptureWriter {
     const char* reason;
   };
 
+  struct Discontinuity {
+    uint64_t position;  // file frame where audio resumed
+    double gap_ms;      // time between the blocks on either side
+  };
+
   struct Segment {
     uint32_t id = 0;
     int file_index = 0;
@@ -74,6 +80,9 @@ class CaptureWriter {
     uint64_t out_first = 0;
     uint64_t incomplete_cycles = 0;
     std::map<int32_t, uint64_t> nnn;
+
+    int64_t last_qpc = 0;
+    std::vector<Discontinuity> discontinuities;
 
     std::vector<ZeroFill> fills;
     uint64_t fills_omitted = 0;

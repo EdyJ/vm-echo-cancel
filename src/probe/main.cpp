@@ -25,6 +25,8 @@ constexpr double kSummarySeconds = 1.0;
 constexpr double kSilentWarningSeconds = 2.0;
 constexpr double kInsertTestPhaseSeconds = 3.0;
 constexpr DWORD kCloseWaitMs = 4000;
+constexpr DWORD kParameterWaitMs = 20;
+constexpr int kParameterWaitTries = 100;
 
 const char* const kUsage =
     "usage: vm_probe [--record LABEL] [--seconds N] [--out DIR] [--insert-test]\n"
@@ -348,16 +350,31 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  long type = 0, version = 0;
-  for (int attempt = 0; attempt < 20; ++attempt) {
-    api.VBVMR_IsParametersDirty();
-    if (api.VBVMR_GetVoicemeeterType(&type) == 0 && api.VBVMR_GetVoicemeeterVersion(&version) == 0)
-      break;
-    Sleep(100);
+  // Parameters read before the first IsParametersDirty() == 1 after login return defaults.
+  bool parameters_ready = false;
+  for (int attempt = 0; attempt < kParameterWaitTries && !parameters_ready; ++attempt) {
+    parameters_ready = api.VBVMR_IsParametersDirty() == 1;
+    if (!parameters_ready) Sleep(kParameterWaitMs);
   }
+  if (!parameters_ready) log("VoiceMeeter parameters not updated after login; readings may be stale\n");
+
+  long type = 0, version = 0;
+  api.VBVMR_GetVoicemeeterType(&type);
+  api.VBVMR_GetVoicemeeterVersion(&version);
   const std::string vm_type = type_name(type);
   const std::string vm_version = format_version(version);
   log("VoiceMeeter: %s %s\n", vm_type.c_str(), vm_version.c_str());
+
+  std::string patch_insert;
+  for (int c = 0; c < probe::kCaptureChannels; ++c) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "Patch.insert[%d]", c);
+    float value = 0.0f;
+    const long result = api.VBVMR_GetParameterFloat(name, &value);
+    patch_insert += (c == 0 ? "" : ", ") +
+                    (result == 0 ? std::string(value != 0.0f ? "on" : "off") : "unknown");
+  }
+  log("Patch Insert strip 1 L, R: %s\n", patch_insert.c_str());
 
   std::unique_ptr<probe::CaptureWriter> writer;
   if (record) {
@@ -377,6 +394,7 @@ int main(int argc, char** argv) {
     info.remote_dll = library.dll_path().string();
     info.remote_dll_version = dll_version;
     info.insert_test = options.insert_test;
+    info.patch_insert = patch_insert;
     writer = std::make_unique<probe::CaptureWriter>(probe, std::move(info));
     writer->start();
   }

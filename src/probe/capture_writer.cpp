@@ -15,7 +15,10 @@ namespace {
 
 constexpr DWORD kPollMs = 10;
 constexpr DWORD kFlushMs = 1000;
-constexpr size_t kMaxFillEntries = 1000;
+constexpr size_t kMaxListEntries = 1000;
+// VoiceMeeter restarts (audio engine or application) send no callback event; they show up only
+// as a pause between blocks.
+constexpr double kDiscontinuityMs = 50.0;
 constexpr const char* kStreamFile[2] = {"mic", "ref"};
 
 std::string json_string(const std::string& s) {
@@ -112,6 +115,10 @@ void CaptureWriter::handle(const AudioBlock& block) {
     ++seg.cycles;
     ++(block.stream == Stream::In ? seg.in_first : seg.out_first);
   }
+  const double gap_ms = (block.qpc - seg.last_qpc) * 1000.0 / qpc_frequency_;
+  if (seg.last_qpc != 0 && gap_ms >= kDiscontinuityMs && seg.discontinuities.size() < kMaxListEntries)
+    seg.discontinuities.push_back({(block.cycle - seg.first_cycle) * seg.frames_per_call, gap_ms});
+  seg.last_qpc = block.qpc;
   seg.cycle_seen[s] = true;
   ++seg.nnn[block.nnn];
   seg.ring_drops = block.ring_drops;
@@ -179,7 +186,7 @@ void CaptureWriter::end_cycle() {
 bool CaptureWriter::zero_fill(Stream stream, uint64_t frames, const char* reason) {
   Segment& seg = *segment_;
   const int s = static_cast<int>(stream);
-  if (seg.fills.size() < kMaxFillEntries)
+  if (seg.fills.size() < kMaxListEntries)
     seg.fills.push_back({stream, seg.wav[s].frames_written(), frames, reason});
   else
     ++seg.fills_omitted;
@@ -270,6 +277,16 @@ void CaptureWriter::write_sidecar(bool final) {
       << ", \"reason\": \"" << f.reason << "\"}";
   }
   j << (seg.fills.empty() ? "" : "\n  ") << "],\n";
+  j << "  \"discontinuities\": [";
+  for (size_t i = 0; i < seg.discontinuities.size(); ++i) {
+    const Discontinuity& d = seg.discontinuities[i];
+    char gap[32];
+    std::snprintf(gap, sizeof(gap), "%.1f", d.gap_ms);
+    j << (i == 0 ? "\n" : ",\n") << "    {\"position\": " << d.position << ", \"gap_ms\": " << gap
+      << "}";
+  }
+  j << (seg.discontinuities.empty() ? "" : "\n  ") << "],\n";
+  j << "  \"patch_insert_strip1\": " << json_string(info_.patch_insert) << ",\n";
   j << "  \"insert_test\": " << (info_.insert_test ? "true" : "false") << "\n";
   j << "}\n";
 
