@@ -17,6 +17,8 @@ namespace probe {
 struct CaptureInfo {
   std::filesystem::path out_dir;
   std::string base_name;  // <yyyymmdd-hhmmss>_<label>
+  Probe::Channels in_channels{};
+  Probe::Channels out_channels{};
   std::string voicemeeter_type;
   std::string voicemeeter_version;
   std::string remote_dll;
@@ -75,10 +77,13 @@ class CaptureWriter {
 
     uint64_t current_cycle = 0;
     bool cycle_seen[2] = {false, false};
+    int64_t cycle_in_qpc = 0;
     uint64_t cycles = 0;
-    uint64_t in_first = 0;
-    uint64_t out_first = 0;
-    uint64_t incomplete_cycles = 0;
+    uint64_t complete_cycles = 0;
+    uint64_t in_only_cycles = 0;
+    uint64_t out_only_cycles = 0;
+    double in_to_out_sum_us = 0.0;
+    double in_to_out_max_us = 0.0;
     std::map<int32_t, uint64_t> nnn;
 
     int64_t last_qpc = 0;

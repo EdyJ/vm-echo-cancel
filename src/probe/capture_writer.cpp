@@ -111,9 +111,13 @@ void CaptureWriter::handle(const AudioBlock& block) {
     end_cycle();
     seg.current_cycle = block.cycle;
   }
-  if (!seg.cycle_seen[0] && !seg.cycle_seen[1]) {
-    ++seg.cycles;
-    ++(block.stream == Stream::In ? seg.in_first : seg.out_first);
+  if (!seg.cycle_seen[0] && !seg.cycle_seen[1]) ++seg.cycles;
+  if (block.stream == Stream::In) {
+    seg.cycle_in_qpc = block.qpc;
+  } else if (seg.cycle_seen[static_cast<int>(Stream::In)]) {
+    const double us = (block.qpc - seg.cycle_in_qpc) * 1e6 / qpc_frequency_;
+    seg.in_to_out_sum_us += us;
+    seg.in_to_out_max_us = std::max(seg.in_to_out_max_us, us);
   }
   const double gap_ms = (block.qpc - seg.last_qpc) * 1000.0 / qpc_frequency_;
   if (seg.last_qpc != 0 && gap_ms >= kDiscontinuityMs && seg.discontinuities.size() < kMaxListEntries)
@@ -179,7 +183,12 @@ bool CaptureWriter::open_segment(const AudioBlock& block) {
 
 void CaptureWriter::end_cycle() {
   Segment& seg = *segment_;
-  if (seg.cycle_seen[0] != seg.cycle_seen[1]) ++seg.incomplete_cycles;
+  if (seg.cycle_seen[0] && seg.cycle_seen[1])
+    ++seg.complete_cycles;
+  else if (seg.cycle_seen[0])
+    ++seg.in_only_cycles;
+  else if (seg.cycle_seen[1])
+    ++seg.out_only_cycles;
   seg.cycle_seen[0] = seg.cycle_seen[1] = false;
 }
 
@@ -225,8 +234,10 @@ void CaptureWriter::close_segment() {
 
 void CaptureWriter::write_sidecar(bool final) {
   const Segment& seg = *segment_;
-  const bool in_first = seg.in_first >= seg.out_first;
-  const char* order = seg.in_first > 0 && seg.out_first > 0 ? "mixed" : in_first ? "IN,OUT" : "OUT,IN";
+  char in_to_out[64];
+  std::snprintf(in_to_out, sizeof(in_to_out), "{\"mean\": %.1f, \"max\": %.1f}",
+                seg.complete_cycles ? seg.in_to_out_sum_us / seg.complete_cycles : 0.0,
+                seg.in_to_out_max_us);
 
   std::ostringstream j;
   j << "{\n";
@@ -234,8 +245,9 @@ void CaptureWriter::write_sidecar(bool final) {
   j << "  \"complete\": " << (final ? "true" : "false") << ",\n";
   j << "  \"files\": {\"mic\": " << json_string(seg.wav[0].path().filename().string())
     << ", \"ref\": " << json_string(seg.wav[1].path().filename().string()) << "},\n";
-  j << "  \"channels\": {\"mic\": \"strip 1 L/R, input insert channels 0-1\", "
-       "\"ref\": \"bus A1 L/R, output insert channels 0-1\"},\n";
+  j << "  \"channels\": {\"mic\": {\"insert\": \"input\", \"indices\": [" << info_.in_channels[0]
+    << ", " << info_.in_channels[1] << "]}, \"ref\": {\"insert\": \"output\", \"indices\": ["
+    << info_.out_channels[0] << ", " << info_.out_channels[1] << "]}},\n";
   j << "  \"voicemeeter\": {\"type\": " << json_string(info_.voicemeeter_type)
     << ", \"version\": " << json_string(info_.voicemeeter_version)
     << ", \"remote_dll\": " << json_string(info_.remote_dll)
@@ -247,16 +259,17 @@ void CaptureWriter::write_sidecar(bool final) {
   j << "  \"start\": {\"qpc\": " << seg.start_qpc << ", \"qpc_frequency\": " << qpc_frequency_
     << ", \"utc\": " << json_string(seg.start_utc) << "},\n";
   j << "  \"alignment\": {\n";
-  j << "    \"basis\": \"mic[n] and ref[n] come from the same engine cycle\",\n";
+  j << "    \"basis\": \"a cycle is an IN block and the OUT block after it (VoiceMeeter mixes the "
+       "buses after the input inserts); mic[n] and ref[n] come from the same cycle\",\n";
   j << "    \"mic_to_ref_offset_samples\": 0,\n";
-  j << "    \"cycle_order\": " << json_string(order) << ",\n";
   j << "    \"cycles\": " << seg.cycles << ",\n";
-  j << "    \"in_first_cycles\": " << seg.in_first << ",\n";
-  j << "    \"out_first_cycles\": " << seg.out_first << ",\n";
-  j << "    \"incomplete_cycles\": " << seg.incomplete_cycles << ",\n";
-  j << "    \"live_ref_delay_samples\": " << (in_first ? seg.frames_per_call : 0) << ",\n";
-  j << "    \"live_ref_delay_basis\": \"the input insert sees the latest A1 block delivered before "
-       "it; replay ref delayed by this many samples\",\n";
+  j << "    \"complete_cycles\": " << seg.complete_cycles << ",\n";
+  j << "    \"in_only_cycles\": " << seg.in_only_cycles << ",\n";
+  j << "    \"out_only_cycles\": " << seg.out_only_cycles << ",\n";
+  j << "    \"in_to_out_us\": " << in_to_out << ",\n";
+  j << "    \"live_ref_delay_samples\": " << seg.frames_per_call << ",\n";
+  j << "    \"live_ref_delay_basis\": \"the input insert of cycle c sees A1 up to cycle c-1; replay "
+       "ref delayed by this many samples\",\n";
   j << "    \"position_mismatches\": " << seg.position_mismatches << ",\n";
   j << "    \"duplicate_blocks\": " << seg.duplicate_blocks << "\n";
   j << "  },\n";

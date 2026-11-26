@@ -5,6 +5,8 @@
 // - capture: cycles dropped because the audio ring was full become zeros at the right position in
 //   both files, every other sample lands at (cycle * samples per call + n), and the files end at
 //   the same length;
+// - pairing: after a second STARTING, a leading OUT with no IN gets a cycle of its own, so the
+//   following IN/OUT pairs stay aligned in a second file pair;
 // - sidecar: drop, zero-fill and order fields, and the pause before the late cycles as a
 //   discontinuity.
 
@@ -40,6 +42,7 @@ constexpr int kAcceptedCycles = kRingSlots / 2;
 constexpr int kDroppedCycles = 88;
 constexpr int kLateCycles = 100;
 constexpr int kCycles = kAcceptedCycles + kDroppedCycles + kLateCycles;
+constexpr int kSecondCycles = 4;
 
 // Distinct exact float per stream, channel, cycle and sample.
 float value(bool mic, int channel, int cycle, int n) {
@@ -97,6 +100,39 @@ std::vector<float> read_wav(const std::filesystem::path& path) {
   return samples;
 }
 
+// Checks <base>_mic.wav and <base>_ref.wav: `cycles` blocks each, block f holding value(.., f, ..)
+// where present(f) says so for mic and ref, zeros elsewhere.
+template <typename Present>
+void check_pair(const std::filesystem::path& base, int cycles, Present present) {
+  const auto mic = read_wav(base.string() + "_mic.wav");
+  const auto ref = read_wav(base.string() + "_ref.wav");
+  const size_t frames = static_cast<size_t>(cycles) * kFrames;
+  expect(mic.size() == frames * 2 && ref.size() == frames * 2, "file lengths");
+  for (size_t k = 0; k < frames && g_ok; ++k) {
+    const int cycle = static_cast<int>(k / kFrames);
+    const int n = static_cast<int>(k % kFrames);
+    const auto [has_mic, has_ref] = present(cycle);
+    for (int c = 0; c < 2; ++c) {
+      expect(mic[k * 2 + c] == (has_mic ? value(true, c, cycle, n) + c * 1e-3f : 0.0f), "mic sample");
+      expect(ref[k * 2 + c] == (has_ref ? value(false, c, cycle, n) + c * 1e-3f : 0.0f), "ref sample");
+    }
+  }
+}
+
+void check_sidecar(const std::filesystem::path& path, const std::vector<std::string>& fields) {
+  std::string json;
+  {
+    std::ifstream file(path, std::ios::binary);
+    json.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  }
+  for (const std::string& field : fields) {
+    if (json.find(field) == std::string::npos) {
+      std::printf("FAIL: %s lacks %s\n", path.filename().string().c_str(), field.c_str());
+      g_ok = false;
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -104,7 +140,7 @@ int main() {
   std::filesystem::remove_all(out_dir);
   std::filesystem::create_directories(out_dir);
 
-  probe::Probe probe(true);
+  probe::Probe probe(true, {0, 1}, {0, 1});
   probe::CaptureInfo info;
   info.out_dir = out_dir;
   info.base_name = "test";
@@ -131,51 +167,45 @@ int main() {
   probe.silence_strip1.store(true);
   run_buffer(probe, VBVMR_CBCOMMAND_BUFFER_IN, in, kCycles);
   probe.silence_strip1.store(false);
+
+  // A second STARTING opens a second pair. It begins with an OUT that has no IN before it: that
+  // OUT gets a cycle of its own, and each following IN still pairs with the OUT after it.
+  probe::Probe::callback(&probe, VBVMR_CBCOMMAND_STARTING, &audio_info, 0);
+  run_buffer(probe, VBVMR_CBCOMMAND_BUFFER_OUT, out, 0);
+  for (int cycle = 1; cycle < kSecondCycles; ++cycle) {
+    run_buffer(probe, VBVMR_CBCOMMAND_BUFFER_IN, in, cycle);
+    run_buffer(probe, VBVMR_CBCOMMAND_BUFFER_OUT, out, cycle);
+  }
   writer.stop();
   expect(!writer.failed(), "writer failed");
 
-  const auto mic = read_wav(out_dir / "test_mic.wav");
-  const auto ref = read_wav(out_dir / "test_ref.wav");
-  const size_t frames = static_cast<size_t>(kCycles + 1) * kFrames;
-  expect(mic.size() == frames * 2 && ref.size() == frames * 2, "file lengths");
-  if (g_ok) {
-    for (size_t k = 0; k < frames && g_ok; ++k) {
-      const int cycle = static_cast<int>(k / kFrames);
-      const int n = static_cast<int>(k % kFrames);
-      const bool dropped = cycle >= kAcceptedCycles && cycle < kAcceptedCycles + kDroppedCycles;
-      for (int c = 0; c < 2; ++c) {
-        const float m = dropped ? 0.0f : value(true, c, cycle, n) + c * 1e-3f;
-        const float r = dropped || cycle == kCycles ? 0.0f : value(false, c, cycle, n) + c * 1e-3f;
-        expect(mic[k * 2 + c] == m, "mic sample");
-        expect(ref[k * 2 + c] == r, "ref sample");
-      }
-    }
-  }
+  check_pair(out_dir / "test", kCycles + 1, [](int cycle) {
+    const bool dropped = cycle >= kAcceptedCycles && cycle < kAcceptedCycles + kDroppedCycles;
+    return std::pair{!dropped, !dropped && cycle != kCycles};
+  });
+  check_sidecar(out_dir / "test.json",
+                {"\"complete\": true", "\"audio_ring_full\": 176",
+                 "\"zero_fill_samples\": {\"mic\": " + std::to_string(kDroppedCycles * kFrames) +
+                     ", \"ref\": " + std::to_string((kDroppedCycles + 1) * kFrames) + "}",
+                 "\"complete_cycles\": " + std::to_string(kCycles - kDroppedCycles),
+                 "\"in_only_cycles\": 1", "\"out_only_cycles\": 0",
+                 "\"live_ref_delay_samples\": 512", "\"position_mismatches\": 0",
+                 "\"reason\": \"end padding\"",
+                 "\"discontinuities\": [\n    {\"position\": " +
+                     std::to_string((kAcceptedCycles + kDroppedCycles) * kFrames) + ","});
 
-  std::string json;
-  {
-    std::ifstream json_file(out_dir / "test.json", std::ios::binary);
-    json.assign(std::istreambuf_iterator<char>(json_file), std::istreambuf_iterator<char>());
-  }
-  const std::string dropped_samples = std::to_string(kDroppedCycles * kFrames);
-  for (const std::string field :
-       {std::string("\"complete\": true"), std::string("\"audio_ring_full\": 176"),
-        "\"zero_fill_samples\": {\"mic\": " + dropped_samples +
-            ", \"ref\": " + std::to_string((kDroppedCycles + 1) * kFrames) + "}",
-        std::string("\"cycle_order\": \"IN,OUT\""), std::string("\"incomplete_cycles\": 1"),
-        std::string("\"live_ref_delay_samples\": 512"), std::string("\"position_mismatches\": 0"),
-        std::string("\"reason\": \"end padding\""),
-        "\"discontinuities\": [\n    {\"position\": " +
-            std::to_string((kAcceptedCycles + kDroppedCycles) * kFrames) + ","}) {
-    if (json.find(field) == std::string::npos) {
-      std::printf("FAIL: sidecar lacks %s\n", field.c_str());
-      g_ok = false;
-    }
-  }
+  check_pair(out_dir / "test_2", kSecondCycles,
+             [](int cycle) { return std::pair{cycle != 0, true}; });
+  check_sidecar(out_dir / "test_2.json",
+                {"\"complete\": true", "\"out_only_cycles\": 1", "\"in_only_cycles\": 0",
+                 "\"complete_cycles\": " + std::to_string(kSecondCycles - 1),
+                 "{\"stream\": \"mic\", \"position\": 0, \"samples\": 512, \"reason\": \"missing "
+                 "block\"}"});
 
   if (!g_ok) return 1;
   std::filesystem::remove_all(out_dir);
-  std::printf("PASS: %d cycles passed through, %d dropped cycles zero-filled in place\n", kCycles + 1,
-              kDroppedCycles);
+  std::printf("PASS: %d cycles passed through, %d dropped cycles zero-filled in place, a leading "
+              "OUT-only cycle kept apart\n",
+              kCycles + 1 + kSecondCycles, kDroppedCycles);
   return 0;
 }

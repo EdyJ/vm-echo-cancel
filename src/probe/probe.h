@@ -2,6 +2,7 @@
 
 #include "spsc_ring.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -13,11 +14,12 @@ enum class Stream : uint8_t { In = 0, Out = 1 };
 constexpr int kCaptureChannels = 2;
 constexpr int32_t kMaxBlockFrames = 4096;
 
-// One callback buffer of a captured stream: strip 1 L/R for In, A1 L/R for Out.
+// One callback buffer of a captured stream: two selected channels of the input insert (In) or the
+// output insert (Out).
 struct AudioBlock {
   uint32_t segment;   // increments at each STARTING
   Stream stream;
-  uint64_t cycle;     // engine cycle within the segment, shared by In and Out
+  uint64_t cycle;     // engine cycle within the segment: an In and the Out that follows it
   uint64_t position;  // stream sample position within the segment, counting dropped blocks
   int64_t qpc;        // QueryPerformanceCounter at callback entry
   int32_t sample_rate;
@@ -50,7 +52,10 @@ struct Event {
 // locks or waits: a full ring drops the item and counts it.
 class Probe {
  public:
-  explicit Probe(bool record);
+  using Channels = std::array<int, kCaptureChannels>;
+  // `in_channels` and `out_channels` select the input and output insert channels recorded as mic
+  // and ref; a channel the buffer lacks is recorded as zeros.
+  Probe(bool record, Channels in_channels, Channels out_channels);
 
   static long __stdcall callback(void* user, long command, void* data, long nnn);
 
@@ -68,6 +73,7 @@ class Probe {
 
   vmec::SpscRing<Event> events_;
   std::unique_ptr<vmec::SpscRing<AudioBlock>> audio_;
+  const Channels capture_[2];  // indexed by Stream
 
   // Callback thread only.
   uint32_t segment_ = 0;

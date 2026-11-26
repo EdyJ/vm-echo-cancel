@@ -30,17 +30,30 @@ constexpr int kParameterWaitTries = 100;
 
 const char* const kUsage =
     "usage: vm_probe [--record LABEL] [--seconds N] [--out DIR] [--insert-test]\n"
-    "  --record LABEL  record strip 1 and A1 to DIR/<yyyymmdd-hhmmss>_LABEL_{mic,ref}.wav + .json\n"
-    "  --seconds N     stop after N seconds (default: run until Ctrl+C)\n"
-    "  --out DIR       capture folder (default: captures)\n"
-    "  --insert-test   silence strip 1 in the input insert for 3 s out of every 6 s\n";
+    "                [--in-channels L,R] [--out-channels L,R]\n"
+    "  --record LABEL      record strip 1 and A1 to DIR/<yyyymmdd-hhmmss>_LABEL_{mic,ref}.wav + .json\n"
+    "  --seconds N         stop after N seconds (default: run until Ctrl+C)\n"
+    "  --out DIR           capture folder (default: captures)\n"
+    "  --insert-test       silence strip 1 in the input insert for 3 s out of every 6 s\n"
+    "  --in-channels L,R   input insert channels recorded as mic (default 0,1: strip 1)\n"
+    "  --out-channels L,R  output insert channels recorded as ref (default 0,1: A1 L/R)\n";
 
 struct Options {
   std::string label;
   double seconds = 0.0;
   std::filesystem::path out_dir = "captures";
   bool insert_test = false;
+  probe::Probe::Channels in_channels{0, 1};
+  probe::Probe::Channels out_channels{0, 1};
 };
+
+bool parse_channels(const char* text, probe::Probe::Channels& channels) {
+  int left = 0, right = 0;
+  char tail = 0;
+  if (sscanf_s(text, "%d,%d%c", &left, &right, &tail, 1u) != 2 || left < 0 || right < 0) return false;
+  channels = {left, right};
+  return true;
+}
 
 bool parse_options(int argc, char** argv, Options& options) {
   for (int i = 1; i < argc; ++i) {
@@ -66,6 +79,12 @@ bool parse_options(int argc, char** argv, Options& options) {
       options.out_dir = argv[++i];
     } else if (arg == "--insert-test") {
       options.insert_test = true;
+    } else if ((arg == "--in-channels" || arg == "--out-channels") && has_value) {
+      if (!parse_channels(argv[++i],
+                          arg == "--in-channels" ? options.in_channels : options.out_channels)) {
+        std::fprintf(stderr, "%s: expected two channel indices, e.g. 0,1\n", arg.c_str());
+        return false;
+      }
     } else {
       std::fprintf(stderr, "%s", kUsage);
       return false;
@@ -178,14 +197,16 @@ class Stats {
     last_buffer_qpc_ = e.qpc;
 
     if (!cycle_valid_ || e.segment != cycle_segment_ || e.cycle != cycle_) {
+      end_cycle();
       cycle_valid_ = true;
       cycle_segment_ = e.segment;
       cycle_ = e.cycle;
-      cycle_first_ = k;
-      cycle_first_qpc_ = e.qpc;
-      ++(k == 0 ? in_first_ : out_first_);
-    } else if (k != cycle_first_) {
-      const double us = (e.qpc - cycle_first_qpc_) * 1e6 / frequency_;
+    }
+    cycle_seen_[k] = true;
+    if (k == 0) {
+      cycle_in_qpc_ = e.qpc;
+    } else if (cycle_seen_[0]) {
+      const double us = (e.qpc - cycle_in_qpc_) * 1e6 / frequency_;
       gap_sum_us_ += us;
       gap_max_us_ = std::max(gap_max_us_, us);
       ++gaps_;
@@ -213,10 +234,11 @@ class Stats {
       line += part;
     }
     std::snprintf(part, sizeof(part),
-                  "cycles IN-first %llu OUT-first %llu, 2nd after %.0f/%.0f us | drops ev %llu "
-                  "audio %llu oversize %llu",
-                  static_cast<unsigned long long>(in_first_),
-                  static_cast<unsigned long long>(out_first_), gaps_ ? gap_sum_us_ / gaps_ : 0.0,
+                  "cycles IN+OUT %llu IN-only %llu OUT-only %llu, OUT after IN %.0f/%.0f us | "
+                  "drops ev %llu audio %llu oversize %llu",
+                  static_cast<unsigned long long>(complete_),
+                  static_cast<unsigned long long>(in_only_),
+                  static_cast<unsigned long long>(out_only_), gaps_ ? gap_sum_us_ / gaps_ : 0.0,
                   gap_max_us_, static_cast<unsigned long long>(p.event_drops.load()),
                   static_cast<unsigned long long>(p.audio_drops.load()),
                   static_cast<unsigned long long>(p.oversize_blocks.load()));
@@ -236,7 +258,7 @@ class Stats {
       s.outputs = outputs;
       s.same_buffers = same;
     }
-    in_first_ = out_first_ = gaps_ = 0;
+    complete_ = in_only_ = out_only_ = gaps_ = 0;
     gap_sum_us_ = gap_max_us_ = 0.0;
   }
 
@@ -260,12 +282,23 @@ class Stats {
   DWORD thread_id_ = 0;
   int64_t last_buffer_qpc_ = 0;
 
+  // A cycle is counted in the window where its next cycle starts.
+  void end_cycle() {
+    if (cycle_seen_[0] && cycle_seen_[1])
+      ++complete_;
+    else if (cycle_seen_[0])
+      ++in_only_;
+    else if (cycle_seen_[1])
+      ++out_only_;
+    cycle_seen_[0] = cycle_seen_[1] = false;
+  }
+
   bool cycle_valid_ = false;
   uint32_t cycle_segment_ = 0;
   uint64_t cycle_ = 0;
-  int cycle_first_ = 0;
-  int64_t cycle_first_qpc_ = 0;
-  uint64_t in_first_ = 0, out_first_ = 0, gaps_ = 0;
+  bool cycle_seen_[2] = {false, false};
+  int64_t cycle_in_qpc_ = 0;
+  uint64_t complete_ = 0, in_only_ = 0, out_only_ = 0, gaps_ = 0;
   double gap_sum_us_ = 0.0, gap_max_us_ = 0.0;
 };
 
@@ -340,7 +373,7 @@ int main(int argc, char** argv) {
     log("insert test: VBVMR_GetLevel missing, watch strip 1's meter instead of level logging\n");
 
   // Allocated before login so the callback never touches fresh pages.
-  probe::Probe probe(record);
+  probe::Probe probe(record, options.in_channels, options.out_channels);
 
   const long login = api.VBVMR_Login();
   if (login != 0) {
@@ -394,6 +427,8 @@ int main(int argc, char** argv) {
     info.remote_dll = library.dll_path().string();
     info.remote_dll_version = dll_version;
     info.insert_test = options.insert_test;
+    info.in_channels = options.in_channels;
+    info.out_channels = options.out_channels;
     info.patch_insert = patch_insert;
     writer = std::make_unique<probe::CaptureWriter>(probe, std::move(info));
     writer->start();

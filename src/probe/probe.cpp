@@ -25,7 +25,8 @@ int64_t qpc_now() {
 
 }  // namespace
 
-Probe::Probe(bool record) : events_(kEventSlots) {
+Probe::Probe(bool record, Channels in_channels, Channels out_channels)
+    : events_(kEventSlots), capture_{in_channels, out_channels} {
   if (record) audio_ = std::make_unique<vmec::SpscRing<AudioBlock>>(kAudioSlots);
 }
 
@@ -79,8 +80,9 @@ void Probe::on_buffer(long command, void* data, long nnn, int64_t qpc) {
   const int inputs = std::clamp(static_cast<int>(buffer->audiobuffer_nbi), 0, kMaxChannels);
   const int outputs = std::clamp(static_cast<int>(buffer->audiobuffer_nbo), 0, kMaxChannels);
 
-  // A stream seen twice without the other closes the cycle; In and Out of one cycle share it.
-  if (seen_[s]) {
+  // VoiceMeeter mixes the buses after the input inserts, so each In opens a cycle and an Out
+  // belongs to the latest In. A second Out without an In in between gets a cycle of its own.
+  if (seen_[s] || (stream == Stream::In && seen_[static_cast<int>(Stream::Out)])) {
     ++cycle_;
     seen_[0] = seen_[1] = false;
   }
@@ -103,8 +105,9 @@ void Probe::on_buffer(long command, void* data, long nnn, int64_t qpc) {
       block->ring_drops = segment_ring_drops_;
       block->oversize = segment_oversize_;
       for (int c = 0; c < kCaptureChannels; ++c) {
-        if (c < inputs && buffer->audiobuffer_r[c] != nullptr)
-          std::memcpy(block->samples[c], buffer->audiobuffer_r[c], frames * sizeof(float));
+        const int channel = capture_[s][c];
+        if (channel >= 0 && channel < inputs && buffer->audiobuffer_r[channel] != nullptr)
+          std::memcpy(block->samples[c], buffer->audiobuffer_r[channel], frames * sizeof(float));
         else
           std::memset(block->samples[c], 0, frames * sizeof(float));
       }
