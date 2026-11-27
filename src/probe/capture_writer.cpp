@@ -141,6 +141,7 @@ void CaptureWriter::handle(const AudioBlock& block) {
     seg.has_position_origin[s] = true;
   } else if (block.position - seg.position_origin[s] != target) {
     ++seg.position_mismatches;
+    seg.position_origin[s] = block.position - target;
   }
 
   const float* planes[kCaptureChannels] = {block.samples[0], block.samples[1]};

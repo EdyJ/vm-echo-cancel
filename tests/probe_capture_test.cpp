@@ -198,6 +198,7 @@ int main() {
              [](int cycle) { return std::pair{cycle != 0, true}; });
   check_sidecar(out_dir / "test_2.json",
                 {"\"complete\": true", "\"out_only_cycles\": 1", "\"in_only_cycles\": 0",
+                 "\"position_mismatches\": 0",
                  "\"complete_cycles\": " + std::to_string(kSecondCycles - 1),
                  "{\"stream\": \"mic\", \"position\": 0, \"samples\": 512, \"reason\": \"missing "
                  "block\"}"});

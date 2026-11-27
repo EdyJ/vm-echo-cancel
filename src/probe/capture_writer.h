@@ -72,7 +72,7 @@ class CaptureWriter {
 
     uint64_t position_origin[2] = {0, 0};
     bool has_position_origin[2] = {false, false};
-    uint64_t position_mismatches = 0;
+    uint64_t position_mismatches = 0;  // times a stream's sample position slipped against its cycle
     uint64_t duplicate_blocks = 0;
 
     uint64_t current_cycle = 0;
