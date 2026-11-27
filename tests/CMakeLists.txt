@@ -6,6 +6,10 @@ add_executable(aec3_factory_parity aec3_factory_parity.cpp)
 target_link_libraries(aec3_factory_parity PRIVATE vmec_aec3_factory)
 add_test(NAME aec3_factory_parity COMMAND aec3_factory_parity)
 
+add_executable(aec_processor aec_processor_test.cpp)
+target_link_libraries(aec_processor PRIVATE vmec_aec)
+add_test(NAME aec_processor COMMAND aec_processor)
+
 add_executable(spsc_ring spsc_ring_test.cpp)
 target_link_libraries(spsc_ring PRIVATE vmec_common)
 add_test(NAME spsc_ring COMMAND spsc_ring)
