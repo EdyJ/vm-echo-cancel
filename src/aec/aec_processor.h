@@ -31,11 +31,22 @@ struct AecSettings {
   int stats_interval_frames = 10;
   // Whether the live path calls request_reset() when callbacks resume after a pause.
   bool reset_after_pause = true;
+  // Echo delay in ms between the reference as given and the mic, reported to APM before every
+  // frame (set_stream_delay_ms); -1: not reported. AEC3 aligns to it instead of estimating the delay
+  // when aec3.delay.use_external_delay_estimator is set. See AecProcessor::set_stream_delay_ms().
+  int stream_delay_ms = -1;
   webrtc::EchoCanceller3Config aec3;
   // Used instead of `aec3` when ref_channels is 2; unset: `aec3` in both cases.
   std::optional<webrtc::EchoCanceller3Config> aec3_multichannel =
       Aec3Factory::default_multichannel_config();
 };
+
+// The M2 tuning on the reference machine (C270 on strip 1, X4 on A1): AEC3 aligned to a fixed
+// 48 ms echo delay instead of its own estimate, a 20-block (80 ms) adaptive filter, a more
+// transparent suppressor in double-talk, and no reset after a pause. `stream_delay_ms` must sit a
+// few ms below the shortest echo delay of the setup (here 50 ms with the live reference delay), and
+// the filter must reach past the longest one plus the room's echo tail.
+AecSettings recommended_aec_settings();
 
 // Published by the audio thread every `stats_interval_frames` frames and after each reset. The
 // AEC3 metrics are NaN (delay -1) until AEC3 reports them.
@@ -101,6 +112,11 @@ class AecProcessor {
   // Worker thread. Destroys a retired engine and builds the standby; returns whether it did either.
   bool service();
 
+  // Any thread. Replaces AecSettings::stream_delay_ms from the next frame on.
+  void set_stream_delay_ms(int delay_ms) {
+    stream_delay_ms_.store(delay_ms, std::memory_order_relaxed);
+  }
+
   // Any thread.
   AecStats stats() const { return stats_.load(); }
 
@@ -126,6 +142,7 @@ class AecProcessor {
   std::atomic<Engine*> retired_{nullptr};   // audio thread stores, worker takes
   std::atomic<uint64_t> reset_requests_{0};
   uint64_t reset_requests_seen_ = 0;
+  std::atomic<int> stream_delay_ms_;
 
   // Input FIFO: one partial frame.
   std::vector<float> in_mic_;

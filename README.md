@@ -25,8 +25,12 @@ This creates `.venv`, installs the pinned tools, then runs `cmake --workflow --p
 The tests:
 
 - `smoke_aec3`: AEC3 on synthetic 10 ms frames at 48 kHz. It requires at least 10 dB of echo reduction and near-end passthrough within 1 dB.
+- `aec3_factory_parity`: AEC3 built by `Aec3Factory` with the default configuration gives the same output as APM's built-in AEC3, sample for sample, with identical and with decorrelated stereo references.
+- `aec_processor`: `AecProcessor`'s latency for several block sizes, bit-exact output against APM run on 10 ms frames (default and recommended settings), the standby-engine reset, and no heap allocation inside `process()`.
 - `spsc_ring`: the lock-free single-producer/single-consumer ring across two threads.
 - `wav_writer`: float32 WAV header and samples, before and after close.
+- `wav_reader`: reads back a `WavWriter` file and rejects non-float files.
+- `harness_core`: the harness's FFT, resampler, GCC-PHAT, STOI, JSON reader and synthetic clips.
 - `probe_capture`: the probe's callback and capture writer on synthetic VoiceMeeter buffers: pass-through, cycle pairing, drops and the JSON sidecar. It does not need VoiceMeeter.
 - `vmremote_load`: finds `VoicemeeterRemote64.dll` through VoiceMeeter's uninstall registry key and resolves its required entry points without logging in. It is skipped when VoiceMeeter is not installed.
 
@@ -53,6 +57,24 @@ build\src\probe\Release\vm_probe.exe [--record LABEL] [--seconds N] [--out DIR] 
 - `--in-channels` / `--out-channels` record other insert channels, e.g. `14,15` for Banana's AUX input.
 
 Stop it with Ctrl+C or by closing its window; both unregister the callback and finalize the files.
+
+## AEC processing unit
+
+`src/aec` holds what the live add-on runs on the audio thread: `AecProcessor` takes VoiceMeeter's stereo mic and reference blocks, regroups them into AEC3's 10 ms frames and returns the processed mic, 384 samples later for 192-sample blocks. APM adds about 430 samples of its own. `process()` never allocates, locks or waits. A reset swaps in a standby engine that `service()` builds and destroys on a worker thread, and AEC3's statistics are published through a seqlock. `recommended_aec_settings()` holds the configuration tuned in M2; `Aec3Factory` is what lets APM use an `EchoCanceller3Config` other than the default, and is the only code compiled against AEC3's internal headers.
+
+## AEC harness
+
+`aec_harness` runs the recordings in `captures/` through `AecProcessor` exactly as the live input insert would: 192-sample blocks, the reference delayed by the sidecar's `live_ref_delay_samples`, and a reset at each pause when the settings ask for it. `src/harness/recording_set.json` names the recordings, annotates their far-end-only intervals and events, and defines synthetic clips: double-talk mixes with a known near end, delay jumps and gaps.
+
+```
+build\src\harness\Release\aec_harness.exe [--captures DIR] [--manifest FILE] [--out DIR] [--clips A,B,...]
+                                          [--preset recommended|default] [--set KEY=VALUE]... [--no-audio]
+                                          [--list] [--keys]
+```
+
+- `--set` changes one setting after the preset: an `AecSettings` field (`ref_channels`, `high_pass`, `reset_after_pause`, `stream_delay_ms`), `multichannel=default|none`, or an `EchoCanceller3Config` field path such as `filter.refined.length_blocks`. `--keys` lists them all with their values.
+- Output goes to `build\m2\<preset>` unless `--out` says otherwise. Per clip: `in.wav` (mic), `out.wav` (processed, aligned with `in.wav`), `ab.wav` (stereo, left `in`, right `out`), `linear.wav` (AEC3's linear filter output, 0–8 kHz at 16 kHz), `near.wav` (the clean near end of synthetic double-talk), `metrics.json` and `timeseries.csv` (100 ms steps). Per run: `summary.md`, `metrics.json` and `settings.txt`.
+- Metrics are measured above 100 Hz. Far-end only: echo reduction overall and in 1 s windows, for the linear filter alone and the final output in 0–8 kHz, the residual relative to the mic noise floor, and the share of 100 ms windows more than 6 dB above it. Synthetic double-talk: near-end attenuation where the near end dominates the echo by 6 dB, log-spectral distance and STOI against the clean near end. Events: echo reduction before and after, re-convergence time and leaked echo.
 
 ## Dependencies
 

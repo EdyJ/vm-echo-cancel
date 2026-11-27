@@ -30,6 +30,7 @@ std::vector<Field> aec3_fields(webrtc::EchoCanceller3Config& c) {
       F(delay.delay_candidate_detection_threshold),
       F(delay.delay_selection_thresholds.initial),
       F(delay.delay_selection_thresholds.converged),
+      F(delay.use_external_delay_estimator),
       F(delay.detect_pre_echo),
       F(filter.refined.length_blocks),
       F(filter.refined.leakage_converged),
@@ -137,7 +138,8 @@ std::vector<Field> settings_fields(vmec::AecSettings& s) {
   return {{"enabled", &s.enabled},
           {"ref_channels", &s.ref_channels},
           {"high_pass", &s.high_pass},
-          {"reset_after_pause", &s.reset_after_pause}};
+          {"reset_after_pause", &s.reset_after_pause},
+          {"stream_delay_ms", &s.stream_delay_ms}};
 }
 
 std::string format(const FieldPtr& ptr) {
@@ -229,9 +231,13 @@ bool apply_setting(vmec::AecSettings& settings, const std::string& assignment, s
   return true;
 }
 
-std::vector<std::string> preset_names() { return {"default"}; }
+std::vector<std::string> preset_names() { return {"recommended", "default"}; }
 
 bool apply_preset(vmec::AecSettings& settings, const std::string& name, std::string& error) {
+  if (name == "recommended") {
+    settings = vmec::recommended_aec_settings();
+    return true;
+  }
   settings = vmec::AecSettings();
   if (name == "default") return true;
   error = "unknown preset " + name;

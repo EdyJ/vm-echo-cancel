@@ -49,10 +49,29 @@ AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings) {
   return engine.release();
 }
 
+AecSettings recommended_aec_settings() {
+  AecSettings s;
+  s.reset_after_pause = false;
+  s.stream_delay_ms = 48;
+  for (webrtc::EchoCanceller3Config* c : {&s.aec3, &*s.aec3_multichannel}) {
+    c->delay.use_external_delay_estimator = true;
+    c->filter.refined.length_blocks = 20;
+    c->filter.coarse.length_blocks = 20;
+    c->filter.refined_initial.length_blocks = 20;
+    c->filter.coarse_initial.length_blocks = 20;
+    c->suppressor.nearend_tuning.mask_lf.enr_transparent = 2.0f;
+    c->suppressor.nearend_tuning.mask_lf.enr_suppress = 4.0f;
+    c->suppressor.nearend_tuning.mask_hf.enr_transparent = 0.5f;
+    c->suppressor.nearend_tuning.mask_hf.enr_suppress = 1.5f;
+  }
+  return s;
+}
+
 AecProcessor::AecProcessor(const AecSettings& settings)
     : settings_(settings),
       frame_samples_(settings.sample_rate / 100),
-      latency_samples_(frame_samples_ - std::gcd(frame_samples_, settings.block_samples)) {
+      latency_samples_(frame_samples_ - std::gcd(frame_samples_, settings.block_samples)),
+      stream_delay_ms_(settings.stream_delay_ms) {
   active_ = make_engine(settings_);
   standby_.store(make_engine(settings_), std::memory_order_release);
 
@@ -129,6 +148,8 @@ bool AecProcessor::run_engine(Engine& engine) {
   const float* const mic[] = {in_mic_.data()};
   float* const dest[] = {frame_out_.data()};
   if (engine.apm->AnalyzeReverseStream(ref, engine.ref_config) != 0) ++current_.apm_errors;
+  const int delay_ms = stream_delay_ms_.load(std::memory_order_relaxed);
+  if (delay_ms >= 0) engine.apm->set_stream_delay_ms(delay_ms);
   if (engine.apm->ProcessStream(mic, engine.mic_config, engine.mic_config, dest) != 0) {
     ++current_.apm_errors;
     std::copy(in_mic_.begin(), in_mic_.end(), frame_out_.begin());

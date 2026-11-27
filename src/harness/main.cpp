@@ -30,7 +30,7 @@ void usage() {
       "  --preset NAME    starting settings:");
   for (const auto& p : harness::preset_names()) std::printf(" %s", p.c_str());
   std::printf(
-      "\n"
+      " (default: recommended)\n"
       "  --set KEY=VALUE  change one setting after the preset; repeatable\n"
       "  --no-audio       metrics only, no WAV files\n"
       "  --list           list the clips and exit\n"
@@ -121,7 +121,7 @@ bool write_audio(const fs::path& dir, const harness::Clip& clip, const harness::
 
 int main(int argc, char** argv) {
   fs::path captures = "captures", manifest = "src/harness/recording_set.json", out_dir;
-  std::string preset = "default";
+  std::string preset = "recommended";
   std::vector<std::string> sets, only;
   bool audio = true, list = false, keys = false;
   for (int i = 1; i < argc; ++i) {

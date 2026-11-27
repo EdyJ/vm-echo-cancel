@@ -3,8 +3,9 @@
 // - Bypass: for block sizes 192, 128, 441 and 512, the output is the mono mic delayed by exactly
 //   latency_samples() (384 for 192-sample blocks), on both channels.
 // - Framing: with AEC3 on and 192-sample blocks, the output equals APM run directly on 10 ms
-//   frames, delayed by 384 samples, sample for sample. Stereo and mono reference. The echo must
-//   drop by at least 10 dB.
+//   frames, delayed by 384 samples, sample for sample. Stereo and mono reference with
+//   AecSettings{}, and recommended_aec_settings() with its external delay. The echo must drop by
+//   at least 10 dB.
 // - Reset: after 2 s of another signal and a reset, the output matches a fresh processor's
 //   output on the same input. service() then destroys the retired engine and builds a new standby.
 // - Real time: process() makes no heap allocation, including across the reset.
@@ -131,11 +132,12 @@ bool check_bypass() {
   return pass;
 }
 
-// APM configured as AecProcessor configures it, run directly on 10 ms frames.
-std::vector<float> run_direct(const Signals& s, int ref_channels) {
-  vmec::AecSettings settings;
+// APM configured as AecProcessor configures it for `settings`, run directly on 10 ms frames.
+std::vector<float> run_direct(const Signals& s, vmec::AecSettings settings) {
+  const int ref_channels = settings.ref_channels;
   settings.aec3.multi_channel.detect_stereo_content = false;
-  settings.aec3_multichannel->multi_channel.detect_stereo_content = false;
+  if (settings.aec3_multichannel)
+    settings.aec3_multichannel->multi_channel.detect_stereo_content = false;
   rtc::scoped_refptr<webrtc::AudioProcessing> apm =
       webrtc::AudioProcessingBuilder()
           .SetEchoControlFactory(
@@ -144,6 +146,8 @@ std::vector<float> run_direct(const Signals& s, int ref_channels) {
   webrtc::AudioProcessing::Config config;
   config.echo_canceller.enabled = true;
   config.echo_canceller.mobile_mode = false;
+  config.echo_canceller.enforce_high_pass_filtering = settings.high_pass;
+  config.high_pass_filter.enabled = settings.high_pass;
   config.pipeline.multi_channel_render = ref_channels > 1;
   apm->ApplyConfig(config);
   const webrtc::StreamConfig mic_config(kSampleRate, 1);
@@ -158,21 +162,20 @@ std::vector<float> run_direct(const Signals& s, int ref_channels) {
     const float* const mic[] = {s.mic.data() + at};
     float* const dest[] = {out.data() + at};
     apm->AnalyzeReverseStream(ref_channels > 1 ? stereo_ref : mono_ref, ref_config);
+    if (settings.stream_delay_ms >= 0) apm->set_stream_delay_ms(settings.stream_delay_ms);
     apm->ProcessStream(mic, mic_config, mic_config, dest);
   }
   return out;
 }
 
-bool check_framing(int ref_channels) {
+bool check_framing(vmec::AecSettings settings, const char* name) {
   const Signals s = make_signals(8.0, 4.0, 1);
-  vmec::AecSettings settings;
-  settings.ref_channels = ref_channels;
   settings.stats_interval_frames = 1;
   vmec::AecProcessor processor(settings);
   const Run run = run_processor(processor, s, 0, s.mic.size());
   const std::vector<float>& out = run.out;
 
-  const std::vector<float> direct = run_direct(s, ref_channels);
+  const std::vector<float> direct = run_direct(s, settings);
   const size_t latency = processor.latency_samples();
   const size_t compared = std::min(out.size() - latency, direct.size());
   const size_t mismatches = count_mismatches(out.data() + latency, direct.data(), compared);
@@ -188,9 +191,9 @@ bool check_framing(int ref_channels) {
   const vmec::AecStats stats = processor.stats();
   const uint64_t frames = s.mic.size() / 192 * 192 / kFrameSamples;
   std::printf(
-      "framing, %s reference: %zu mismatching samples of %zu, echo reduction %.2f dB, "
+      "framing, %s: %zu mismatching samples of %zu, echo reduction %.2f dB, "
       "%llu allocations in process(), stats: %llu frames, delay %d ms, ERLE %.2f dB\n",
-      ref_channels > 1 ? "stereo" : "mono", mismatches, compared, reduction_db,
+      name, mismatches, compared, reduction_db,
       static_cast<unsigned long long>(run.allocations),
       static_cast<unsigned long long>(stats.frames), stats.delay_ms, stats.erle_db);
   return mismatches == 0 && run.channels_match && reduction_db >= kMinEchoReductionDb &&
@@ -239,10 +242,13 @@ bool check_reset() {
 
 int main() {
   const bool bypass_ok = check_bypass();
-  const bool stereo_ok = check_framing(2);
-  const bool mono_ok = check_framing(1);
+  vmec::AecSettings mono;
+  mono.ref_channels = 1;
+  const bool stereo_ok = check_framing(vmec::AecSettings(), "stereo reference");
+  const bool mono_ok = check_framing(mono, "mono reference");
+  const bool recommended_ok = check_framing(vmec::recommended_aec_settings(), "recommended");
   const bool reset_ok = check_reset();
-  const bool pass = bypass_ok && stereo_ok && mono_ok && reset_ok;
+  const bool pass = bypass_ok && stereo_ok && mono_ok && recommended_ok && reset_ok;
   std::printf("%s\n", pass ? "PASS" : "FAIL");
   return pass ? 0 : 1;
 }
