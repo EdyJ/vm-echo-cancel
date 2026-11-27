@@ -30,3 +30,7 @@ add_executable(vmremote_load vmremote_load.cpp)
 target_link_libraries(vmremote_load PRIVATE vmremote)
 add_test(NAME vmremote_load COMMAND vmremote_load)
 set_tests_properties(vmremote_load PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(harness_core harness_core_test.cpp)
+target_link_libraries(harness_core PRIVATE aec_harness_core)
+add_test(NAME harness_core COMMAND harness_core)

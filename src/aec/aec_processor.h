@@ -29,8 +29,10 @@ struct AecSettings {
   bool high_pass = true;    // APM's capture high-pass filter
   bool export_linear = false;
   int stats_interval_frames = 10;
+  // Whether the live path calls request_reset() when callbacks resume after a pause.
+  bool reset_after_pause = true;
   webrtc::EchoCanceller3Config aec3;
-  // Replaces `aec3` while the reference carries stereo content; unset: `aec3` throughout.
+  // Used instead of `aec3` when ref_channels is 2; unset: `aec3` in both cases.
   std::optional<webrtc::EchoCanceller3Config> aec3_multichannel =
       Aec3Factory::default_multichannel_config();
 };
