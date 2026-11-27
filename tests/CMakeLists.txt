@@ -14,6 +14,10 @@ add_executable(wav_writer wav_writer_test.cpp)
 target_link_libraries(wav_writer PRIVATE vmec_common)
 add_test(NAME wav_writer COMMAND wav_writer)
 
+add_executable(wav_reader wav_reader_test.cpp)
+target_link_libraries(wav_reader PRIVATE vmec_common)
+add_test(NAME wav_reader COMMAND wav_reader)
+
 add_executable(probe_capture probe_capture_test.cpp)
 target_link_libraries(probe_capture PRIVATE vm_probe_core)
 add_test(NAME probe_capture COMMAND probe_capture)
