@@ -55,7 +55,8 @@ struct ClipMetrics {
 ClipMetrics analyze(const Clip& clip, const Processed& processed, double convergence_seconds,
                     double noise_floor_dbfs, const std::filesystem::path& timeseries_csv);
 
-// The 10th percentile of 100 ms mic levels: the background level in a clip without playback.
+// The 10th percentile of 100 ms mic levels above 100 Hz: the background level in a clip without
+// playback.
 double noise_floor_dbfs(const Clip& clip);
 
 }  // namespace harness

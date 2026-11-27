@@ -18,6 +18,9 @@ std::vector<double> power_spectrum(const float* x, size_t count, size_t n,
 
 std::vector<double> hann(size_t length);
 
+// 4th-order Butterworth high-pass.
+std::vector<float> highpass(const std::vector<float>& x, double cutoff_hz, int sample_rate);
+
 // Rational resampling by up/down with a Kaiser-windowed sinc low-pass; output length is
 // ceil(size * up / down).
 std::vector<float> resample(const std::vector<float>& x, int up, int down);

@@ -22,6 +22,9 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // delay (54-75 ms on the reference machine).
 constexpr double kFarActivePower = 1e-6;
 constexpr int kFarActiveLookbackFrames = 8;
+// Levels and echo reduction are measured above this frequency: the C270 picks up low-frequency
+// rumble (41% of the near-end recording's energy is below 150 Hz) that APM's high-pass removes.
+constexpr double kAnalysisHighpassHz = 100.0;
 // Margins around annotated boundaries and events.
 constexpr double kGuardSeconds = 0.5;
 constexpr double kEventSettleSeconds = 10.0;
@@ -90,9 +93,13 @@ Frames make_frames(const Clip& clip, const Processed& processed, double converge
   Frames fr;
   const size_t frame = clip.sample_rate / 100;
   fr.count = clip.mic.size() / frame;
-  fr.mic = frame_powers(clip.mic, frame, fr.count);
-  fr.out = frame_powers(processed.out, frame, fr.count);
-  if (clip.has_ground_truth()) fr.near = frame_powers(clip.near_end, frame, fr.count);
+  const std::vector<float> mic = highpass(clip.mic, kAnalysisHighpassHz, clip.sample_rate);
+  const std::vector<float> out = highpass(processed.out, kAnalysisHighpassHz, clip.sample_rate);
+  fr.mic = frame_powers(mic, frame, fr.count);
+  fr.out = frame_powers(out, frame, fr.count);
+  if (clip.has_ground_truth())
+    fr.near = frame_powers(highpass(clip.near_end, kAnalysisHighpassHz, clip.sample_rate), frame,
+                           fr.count);
 
   // The reference as AEC3 sees it, delayed by the live reference delay.
   fr.ref.assign(fr.count, 0.0);
@@ -107,9 +114,10 @@ Frames make_frames(const Clip& clip, const Processed& processed, double converge
   }
 
   const size_t low_frame = kLowRate / 100;
-  fr.mic_low = frame_powers(resample(clip.mic, kLowRate, clip.sample_rate), low_frame, fr.count);
-  fr.out_low = frame_powers(resample(processed.out, kLowRate, clip.sample_rate), low_frame, fr.count);
-  fr.linear = frame_powers(processed.linear, low_frame, fr.count);
+  fr.mic_low = frame_powers(resample(mic, kLowRate, clip.sample_rate), low_frame, fr.count);
+  fr.out_low = frame_powers(resample(out, kLowRate, clip.sample_rate), low_frame, fr.count);
+  fr.linear = frame_powers(highpass(processed.linear, kAnalysisHighpassHz, kLowRate), low_frame,
+                           fr.count);
 
   fr.far_active.assign(fr.count, 0);
   for (size_t f = 0; f < fr.count; ++f) {
@@ -279,7 +287,8 @@ Values event_metrics(const Frames& fr, const Clip& clip, size_t index, double co
   const double before = percentile(before_erle, 0.5);
   const double after = percentile(after_erle, 0.5);
   const double residual = percentile(before_out, 0.5);
-  double target = std::isnan(after) ? before : std::isnan(before) ? after : std::min(before, after);
+  // Back to the reduction before the event; the steady state after it when there is no "before".
+  const double target = std::isnan(before) ? after : before;
   const double reconverge = std::isnan(target) ? kNaN : time_to_reach(fr, at, after_last, target, use);
 
   // Leak: 100 ms output levels after the event relative to the residual before it.
@@ -551,9 +560,10 @@ ClipMetrics analyze(const Clip& clip, const Processed& processed, double converg
 
 double noise_floor_dbfs(const Clip& clip) {
   const size_t window = clip.sample_rate / 10;
+  const std::vector<float> mic = highpass(clip.mic, kAnalysisHighpassHz, clip.sample_rate);
   std::vector<double> levels;
-  for (size_t at = 0; at + window <= clip.mic.size(); at += window)
-    levels.push_back(to_db(energy(clip.mic.data() + at, window) / window));
+  for (size_t at = 0; at + window <= mic.size(); at += window)
+    levels.push_back(to_db(energy(mic.data() + at, window) / window));
   return percentile(levels, 0.1);
 }
 

@@ -67,6 +67,30 @@ std::vector<double> hann(size_t length) {
   return w;
 }
 
+std::vector<float> highpass(const std::vector<float>& x, double cutoff_hz, int sample_rate) {
+  std::vector<float> y(x.begin(), x.end());
+  // Two RBJ biquads with the Q values of a 4th-order Butterworth.
+  for (double q : {0.54119610, 1.30656296}) {
+    const double w0 = 2.0 * kPi * cutoff_hz / sample_rate;
+    const double alpha = std::sin(w0) / (2.0 * q);
+    const double cosw = std::cos(w0);
+    const double a0 = 1.0 + alpha;
+    const double b0 = (1.0 + cosw) / 2.0 / a0, b1 = -(1.0 + cosw) / a0, b2 = b0;
+    const double a1 = -2.0 * cosw / a0, a2 = (1.0 - alpha) / a0;
+    double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (auto& v : y) {
+      const double in = v;
+      const double out = b0 * in + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1;
+      x1 = in;
+      y2 = y1;
+      y1 = out;
+      v = static_cast<float>(out);
+    }
+  }
+  return y;
+}
+
 std::vector<float> resample(const std::vector<float>& x, int up, int down) {
   const int g = std::gcd(up, down);
   up /= g;

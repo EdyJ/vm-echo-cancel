@@ -273,8 +273,8 @@ int main(int argc, char** argv) {
   md << "# AEC harness: preset `" << preset << "`\n\n";
   md << "Settings changed from AecSettings{}:" << (changes.empty() ? " none" : "") << "\n\n";
   for (const auto& line : changes) md << "- `" << line << "`\n";
-  md << "\nMic noise floor (nearend, 10th percentile of 100 ms levels): " << cell(floor)
-     << " dBFS.\n\n";
+  md << "\nMic noise floor (nearend, 10th percentile of 100 ms levels above 100 Hz): "
+     << cell(floor) << " dBFS.\n\n";
   md << "## Far-end only\n\n"
         "| clip | s | ERLE dB | 1 s p10 | linear 0-8k | final 0-8k | final >8k | out above floor "
         "dB | loud 100 ms % | converge s | AEC3 ERLE |\n"
