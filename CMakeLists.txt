@@ -18,5 +18,7 @@ enable_testing()
 
 include(cmake/webrtc_apm.cmake)
 
+add_subdirectory(src/common)
 add_subdirectory(src/vmremote)
+add_subdirectory(src/probe)
 add_subdirectory(tests)
