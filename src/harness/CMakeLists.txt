@@ -1,7 +1,6 @@
 add_library(aec_harness_core STATIC
   analysis.cpp analysis.h
   clips.cpp clips.h
-  dsp.cpp dsp.h
   json.cpp json.h
   settings_keys.cpp settings_keys.h
   stoi.cpp stoi.h)

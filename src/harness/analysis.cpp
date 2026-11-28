@@ -14,6 +14,14 @@
 namespace harness {
 namespace {
 
+using vmec::energy;
+using vmec::gcc_phat_delay;
+using vmec::hann;
+using vmec::highpass;
+using vmec::power_spectrum;
+using vmec::resample;
+using vmec::to_db;
+
 constexpr int kBlock = 192;
 constexpr int kLowRate = 16000;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
@@ -431,43 +439,6 @@ void write_timeseries(const std::filesystem::path& path, const Clip& clip, const
 
 }  // namespace
 
-int measure_engine_delay(const vmec::AecSettings& base) {
-  vmec::AecSettings settings = base;
-  settings.block_samples = kBlock;
-  vmec::AecProcessor processor(settings);
-  const size_t n = static_cast<size_t>(settings.sample_rate) * 2 / kBlock * kBlock;
-  const size_t max_lag = 2 * processor.frame_samples();
-  std::vector<float> noise(n);
-  uint32_t state = 1;
-  for (auto& x : noise) {
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    x = static_cast<float>((state / 4294967296.0 - 0.5) * 0.1);
-  }
-  const size_t total = (n + processor.latency_samples() + max_lag + kBlock) / kBlock * kBlock;
-  std::vector<float> out(total), zeros(kBlock), scratch(kBlock), in(kBlock);
-  for (size_t at = 0; at < total; at += kBlock) {
-    for (size_t i = 0; i < kBlock; ++i) in[i] = at + i < n ? noise[at + i] : 0.0f;
-    const float* const mic[] = {in.data(), in.data()};
-    const float* const ref[] = {zeros.data(), zeros.data()};
-    float* const dest[] = {out.data() + at, scratch.data()};
-    processor.process(mic, ref, dest);
-  }
-  // Correlate over the second half, after the start-up.
-  int best = 0;
-  double best_value = -1e300;
-  for (size_t lag = 0; lag <= max_lag; ++lag) {
-    double c = 0.0;
-    for (size_t t = n / 2; t < n; ++t) c += double(noise[t]) * out[t + processor.latency_samples() + lag];
-    if (c > best_value) {
-      best_value = c;
-      best = static_cast<int>(lag);
-    }
-  }
-  return best;
-}
-
 Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
   vmec::AecSettings settings = base;
   settings.sample_rate = clip.sample_rate;
@@ -476,7 +447,7 @@ Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
   settings.stats_interval_frames = 1;
 
   Processed result;
-  result.engine_delay_samples = measure_engine_delay(settings);
+  result.engine_delay_samples = vmec::measure_engine_delay(settings);
   vmec::AecProcessor processor(settings);
   Recorder recorder(processor, result);
   processor.set_frame_tap(&recorder);

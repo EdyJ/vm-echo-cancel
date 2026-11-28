@@ -48,6 +48,11 @@ struct AecSettings {
 // the filter must reach past the longest one plus the room's echo tail.
 AecSettings recommended_aec_settings();
 
+// The delay APM adds on top of AecProcessor::latency_samples() (AEC3's block framing and band
+// splitting), in samples: the lag that best aligns the output with the input for white noise at
+// the mic and a silent reference. Builds and runs a processor with `settings`; not real-time safe.
+int measure_engine_delay(const AecSettings& settings);
+
 // Published by the audio thread every `stats_interval_frames` frames and after each reset. The
 // AEC3 metrics are NaN (delay -1) until AEC3 reports them.
 struct AecStats {

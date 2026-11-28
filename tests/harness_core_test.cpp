@@ -31,17 +31,17 @@ bool check(bool ok, const char* what) {
 
 bool test_fft() {
   const size_t n = 64;
-  std::vector<harness::Complex> x(n);
-  for (size_t i = 0; i < n; ++i) x[i] = harness::Complex(std::sin(0.3 * i), std::cos(1.1 * i));
-  std::vector<harness::Complex> y = x;
-  harness::fft(y);
+  std::vector<vmec::Complex> x(n);
+  for (size_t i = 0; i < n; ++i) x[i] = vmec::Complex(std::sin(0.3 * i), std::cos(1.1 * i));
+  std::vector<vmec::Complex> y = x;
+  vmec::fft(y);
   double err = 0;
   for (size_t k = 0; k < n; ++k) {
-    harness::Complex sum;
+    vmec::Complex sum;
     for (size_t i = 0; i < n; ++i) sum += x[i] * std::polar(1.0, -2.0 * kPi * k * i / n);
     err = std::max(err, std::abs(sum - y[k]));
   }
-  harness::fft(y, true);
+  vmec::fft(y, true);
   double back = 0;
   for (size_t i = 0; i < n; ++i) back = std::max(back, std::abs(y[i] - x[i]));
   return check(err < 1e-9 && back < 1e-12, "fft matches the DFT and inverts");
@@ -53,7 +53,7 @@ bool test_resample() {
   for (size_t i = 0; i < n; ++i) tone[i] = static_cast<float>(0.5 * std::sin(2 * kPi * 1000.0 * i / kSampleRate));
   bool ok = true;
   for (int rate : {16000, 10000}) {
-    const std::vector<float> y = harness::resample(tone, rate, kSampleRate);
+    const std::vector<float> y = vmec::resample(tone, rate, kSampleRate);
     double e = 0, c = 0, s = 0;
     const size_t first = y.size() / 4, last = 3 * y.size() / 4;
     for (size_t i = first; i < last; ++i) {
@@ -74,7 +74,7 @@ bool test_gcc() {
   std::vector<float> mic(ref.size(), 0.0f);
   for (size_t i = 3000; i < mic.size(); ++i) mic[i] = 0.3f * ref[i - 3000];
   double confidence = 0;
-  const int lag = harness::gcc_phat_delay(mic.data(), ref.data(), mic.size(), 960, 6000, confidence);
+  const int lag = vmec::gcc_phat_delay(mic.data(), ref.data(), mic.size(), 960, 6000, confidence);
   return check(lag == 3000 && confidence > 6, "gcc_phat_delay finds a 3000-sample delay");
 }
 
