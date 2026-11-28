@@ -4,11 +4,10 @@
 
 #include "capture_writer.h"
 #include "probe.h"
+#include "session.h"
 #include "vmremote.h"
 
 #include <algorithm>
-#include <atomic>
-#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -20,13 +19,12 @@
 
 namespace {
 
+using probe::command_name;
+
 constexpr DWORD kLoopMs = 50;
 constexpr double kSummarySeconds = 1.0;
 constexpr double kSilentWarningSeconds = 2.0;
 constexpr double kInsertTestPhaseSeconds = 3.0;
-constexpr DWORD kCloseWaitMs = 4000;
-constexpr DWORD kParameterWaitMs = 20;
-constexpr int kParameterWaitTries = 100;
 
 const char* const kUsage =
     "usage: vm_probe [--record LABEL] [--seconds N] [--out DIR] [--insert-test]\n"
@@ -47,25 +45,13 @@ struct Options {
   probe::Probe::Channels out_channels{0, 1};
 };
 
-bool parse_channels(const char* text, probe::Probe::Channels& channels) {
-  int left = 0, right = 0;
-  char tail = 0;
-  if (sscanf_s(text, "%d,%d%c", &left, &right, &tail, 1u) != 2 || left < 0 || right < 0) return false;
-  channels = {left, right};
-  return true;
-}
-
 bool parse_options(int argc, char** argv, Options& options) {
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     const bool has_value = i + 1 < argc;
     if (arg == "--record" && has_value) {
       options.label = argv[++i];
-      const bool valid = !options.label.empty() &&
-                         std::all_of(options.label.begin(), options.label.end(), [](char c) {
-                           return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
-                         });
-      if (!valid) {
+      if (!probe::valid_label(options.label)) {
         std::fprintf(stderr, "--record: use letters, digits, '-' and '_' only\n");
         return false;
       }
@@ -80,7 +66,7 @@ bool parse_options(int argc, char** argv, Options& options) {
     } else if (arg == "--insert-test") {
       options.insert_test = true;
     } else if ((arg == "--in-channels" || arg == "--out-channels") && has_value) {
-      if (!parse_channels(argv[++i],
+      if (!probe::parse_channels(argv[++i],
                           arg == "--in-channels" ? options.in_channels : options.out_channels)) {
         std::fprintf(stderr, "%s: expected two channel indices, e.g. 0,1\n", arg.c_str());
         return false;
@@ -93,57 +79,10 @@ bool parse_options(int argc, char** argv, Options& options) {
   return true;
 }
 
-std::atomic<bool> g_stop{false};
-HANDLE g_done = nullptr;
-
-// Ctrl+C and Ctrl+Break return at once; on console close, logoff or shutdown Windows ends the
-// process when this returns, so wait for main() to unregister first.
-BOOL WINAPI on_console_event(DWORD type) {
-  g_stop.store(true);
-  if (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT || type == CTRL_SHUTDOWN_EVENT)
-    WaitForSingleObject(g_done, kCloseWaitMs);
-  return TRUE;
-}
-
 int64_t qpc_now() {
   LARGE_INTEGER t;
   QueryPerformanceCounter(&t);
   return t.QuadPart;
-}
-
-const char* command_name(int32_t command) {
-  switch (command) {
-    case VBVMR_CBCOMMAND_STARTING: return "STARTING";
-    case VBVMR_CBCOMMAND_ENDING: return "ENDING";
-    case VBVMR_CBCOMMAND_CHANGE: return "CHANGE";
-    case VBVMR_CBCOMMAND_BUFFER_IN: return "BUFFER_IN";
-    case VBVMR_CBCOMMAND_BUFFER_OUT: return "BUFFER_OUT";
-    case VBVMR_CBCOMMAND_BUFFER_MAIN: return "BUFFER_MAIN";
-    default: return "unknown";
-  }
-}
-
-std::string type_name(long type) {
-  switch (type) {
-    case 1: return "Voicemeeter";
-    case 2: return "Voicemeeter Banana";
-    case 3: return "Voicemeeter Potato";
-    default: return "type " + std::to_string(type);
-  }
-}
-
-std::string format_version(long v) {
-  return std::to_string((v >> 24) & 0xFF) + "." + std::to_string((v >> 16) & 0xFF) + "." +
-         std::to_string((v >> 8) & 0xFF) + "." + std::to_string(v & 0xFF);
-}
-
-std::string local_timestamp() {
-  SYSTEMTIME st;
-  GetLocalTime(&st);
-  char text[32];
-  std::snprintf(text, sizeof(text), "%04u%02u%02u-%02u%02u%02u", st.wYear, st.wMonth, st.wDay,
-                st.wHour, st.wMinute, st.wSecond);
-  return text;
 }
 
 double to_db(float level) { return level > 0.0f ? 20.0 * std::log10(level) : -200.0; }
@@ -375,39 +314,14 @@ int main(int argc, char** argv) {
   // Allocated before login so the callback never touches fresh pages.
   probe::Probe probe(record, options.in_channels, options.out_channels);
 
-  const long login = api.VBVMR_Login();
-  if (login != 0) {
-    std::fprintf(stderr, login == 1 ? "VoiceMeeter is not running\n" : "VBVMR_Login failed (%ld)\n",
-                 login);
-    api.VBVMR_Logout();
+  probe::VoicemeeterInfo vm;
+  if (!probe::login(api, vm, error)) {
+    std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
-
-  // Parameters read before the first IsParametersDirty() == 1 after login return defaults.
-  bool parameters_ready = false;
-  for (int attempt = 0; attempt < kParameterWaitTries && !parameters_ready; ++attempt) {
-    parameters_ready = api.VBVMR_IsParametersDirty() == 1;
-    if (!parameters_ready) Sleep(kParameterWaitMs);
-  }
-  if (!parameters_ready) log("VoiceMeeter parameters not updated after login; readings may be stale\n");
-
-  long type = 0, version = 0;
-  api.VBVMR_GetVoicemeeterType(&type);
-  api.VBVMR_GetVoicemeeterVersion(&version);
-  const std::string vm_type = type_name(type);
-  const std::string vm_version = format_version(version);
-  log("VoiceMeeter: %s %s\n", vm_type.c_str(), vm_version.c_str());
-
-  std::string patch_insert;
-  for (int c = 0; c < probe::kCaptureChannels; ++c) {
-    char name[32];
-    std::snprintf(name, sizeof(name), "Patch.insert[%d]", c);
-    float value = 0.0f;
-    const long result = api.VBVMR_GetParameterFloat(name, &value);
-    patch_insert += (c == 0 ? "" : ", ") +
-                    (result == 0 ? std::string(value != 0.0f ? "on" : "off") : "unknown");
-  }
-  log("Patch Insert strip 1 L, R: %s\n", patch_insert.c_str());
+  if (!vm.parameters_ready) log("VoiceMeeter parameters not updated after login; readings may be stale\n");
+  log("VoiceMeeter: %s %s\n", vm.type_name.c_str(), vm.version.c_str());
+  log("Patch Insert strip 1 L, R: %s\n", vm.patch_insert.c_str());
 
   std::unique_ptr<probe::CaptureWriter> writer;
   if (record) {
@@ -421,21 +335,20 @@ int main(int argc, char** argv) {
     }
     probe::CaptureInfo info;
     info.out_dir = options.out_dir;
-    info.base_name = local_timestamp() + "_" + options.label;
-    info.voicemeeter_type = vm_type;
-    info.voicemeeter_version = vm_version;
+    info.base_name = probe::local_timestamp() + "_" + options.label;
+    info.voicemeeter_type = vm.type_name;
+    info.voicemeeter_version = vm.version;
     info.remote_dll = library.dll_path().string();
     info.remote_dll_version = dll_version;
     info.insert_test = options.insert_test;
     info.in_channels = options.in_channels;
     info.out_channels = options.out_channels;
-    info.patch_insert = patch_insert;
+    info.patch_insert = vm.patch_insert;
     writer = std::make_unique<probe::CaptureWriter>(probe, std::move(info));
     writer->start();
   }
 
-  g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  SetConsoleCtrlHandler(on_console_event, TRUE);
+  probe::install_console_handler();
 
   LARGE_INTEGER frequency;
   QueryPerformanceFrequency(&frequency);
@@ -461,7 +374,7 @@ int main(int argc, char** argv) {
 
   Stats stats(frequency.QuadPart);
   std::unique_ptr<LevelMeter> meter;
-  if (options.insert_test && api.VBVMR_GetLevel != nullptr) meter = std::make_unique<LevelMeter>(api, type);
+  if (options.insert_test && api.VBVMR_GetLevel != nullptr) meter = std::make_unique<LevelMeter>(api, vm.type);
   double next_summary = kSummarySeconds;
   bool silent_reported = false;
 
@@ -482,7 +395,7 @@ int main(int argc, char** argv) {
     return change;
   };
 
-  while (exit_code == 0 && !g_stop.load()) {
+  while (exit_code == 0 && !probe::stop_requested()) {
     if (drain_events()) {
       const long stopped = api.VBVMR_AudioCallbackStop();
       const long started = api.VBVMR_AudioCallbackStart();
@@ -536,6 +449,6 @@ int main(int argc, char** argv) {
   }
   api.VBVMR_Logout();
   log("logged out\n");
-  SetEvent(g_done);
+  probe::signal_stopped();
   return exit_code;
 }
