@@ -34,3 +34,12 @@ set_tests_properties(vmremote_load PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(harness_core harness_core_test.cpp)
 target_link_libraries(harness_core PRIVATE aec_harness_core)
 add_test(NAME harness_core COMMAND harness_core)
+
+add_executable(delay_tracker delay_tracker_test.cpp)
+target_link_libraries(delay_tracker PRIVATE vm_aec_core)
+target_compile_definitions(delay_tracker PRIVATE VMEC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME delay_tracker COMMAND delay_tracker)
+
+add_executable(live_callback live_callback_test.cpp)
+target_link_libraries(live_callback PRIVATE vm_aec_core)
+add_test(NAME live_callback COMMAND live_callback)
