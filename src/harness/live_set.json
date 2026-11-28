@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "convergence_seconds": 5.0,
+  "recordings": [
+    {"name": "nearend", "base": "20261128-194927_nearend", "kind": "near-end"},
+    {"name": "music", "base": "20261128-195140_music", "kind": "far-end"},
+    {"name": "farend-speech", "base": "20261128-195452_farend-speech", "kind": "far-end"},
+    {"name": "dt-music", "base": "20261128-195837_dt-music", "kind": "double-talk",
+     "far_end_only": [[0.0, 16.55], [26.38, 31.10], [40.75, 45.62], [55.27, 60.40], [70.70, 75.57],
+                      [86.22, 91.34]]},
+    {"name": "dt-speech", "base": "20261128-200131_dt-speech", "kind": "double-talk",
+     "far_end_only": [[0.0, 15.27], [25.15, 30.46], [40.28, 45.50], [55.87, 62.25], [72.07, 77.34],
+                      [86.71, 91.48]]}
+  ]
+}
