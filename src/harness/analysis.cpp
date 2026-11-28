@@ -159,6 +159,12 @@ Frames make_frames(const Clip& clip, const Processed& processed, double converge
     }
   }
 
+  // Live recordings: frames whose output was not AEC3's, with a guard, take no part in the metrics.
+  for (size_t f = 0; f < fr.count; ++f) {
+    if (inside(clip.unprocessed, fr.time(f), -kGuardSeconds))
+      fr.far_active[f] = fr.near_active[f] = 0;
+  }
+
   fr.far_only.assign(fr.count, 0);
   for (size_t f = 0; f < fr.count; ++f) {
     const double t = fr.time(f);

@@ -123,6 +123,40 @@ bool RecordingSet::load_recording(const Json& entry, Clip& clip, std::string& er
     if (interval.items().size() == 2)
       clip.far_end_only.emplace_back(interval.items()[0].number(), interval.items()[1].number());
   }
+  return sidecar["files"]["out"].is_null() || load_live_output(sidecar, base, clip, error);
+}
+
+bool RecordingSet::load_live_output(const Json& sidecar, const std::string& base, Clip& clip,
+                                    std::string& error) const {
+  vmec::WavData out;
+  if (!vmec::read_wav(captures_ / (base + "_out.wav"), out, error)) return false;
+  if (out.channels.size() != 2 || out.sample_rate != static_cast<uint32_t>(clip.sample_rate)) {
+    error = base + ": expected a stereo out file at the mic's sample rate";
+    return false;
+  }
+  const Json& processing = sidecar["processing"];
+  clip.live_output_delay = static_cast<int>(processing["output_delay_samples"].number());
+  const size_t delay = static_cast<size_t>(clip.live_output_delay);
+  clip.live_out.assign(clip.mic.size(), 0.0f);
+  for (size_t n = 0; n < clip.mic.size() && n + delay < out.frames(); ++n)
+    clip.live_out[n] = 0.5f * (out.channels[0][n + delay] + out.channels[1][n + delay]);
+
+  // Mode changes, in the out file's positions: an interval where it was not "processed" is
+  // unprocessed in the mic's time from its start until the next change, both shifted back by the
+  // output delay.
+  const std::vector<Json>& changes = processing["changes"].items();
+  for (size_t i = 0; i < changes.size(); ++i) {
+    if (static_cast<int>(changes[i]["output_delay_samples"].number()) != clip.live_output_delay) {
+      error = base + ": the output delay changes within the recording";
+      return false;
+    }
+    if (changes[i]["mode"].string() == "processed") continue;
+    const double from = (changes[i]["position"].number() - delay) / clip.sample_rate;
+    const double to = i + 1 < changes.size()
+                          ? (changes[i + 1]["position"].number() - delay) / clip.sample_rate
+                          : clip.seconds();
+    clip.unprocessed.emplace_back(std::max(0.0, from), to);
+  }
   return true;
 }
 

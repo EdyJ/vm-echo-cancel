@@ -3,7 +3,8 @@
 //   10 kHz; gcc_phat_delay() finds a known delay.
 // - stoi(): 1 for identical and for scaled signals, decreasing as noise is added.
 // - Json: a sidecar-like document.
-// - RecordingSet: a mix, a mic shift and a gap built from small WAV pairs in a temp directory.
+// - RecordingSet: a mix, a mic shift and a gap built from small WAV pairs in a temp directory, and
+//   a vm_aec recording whose out file is aligned with the mic and whose bypass is read.
 
 #include "clips.h"
 #include "dsp.h"
@@ -170,6 +171,50 @@ bool test_recording_set() {
   return check(ok, "recording set builds mix, mic-shift and gap clips");
 }
 
+// A vm_aec recording: out holds half the mic, `delay` samples late, with bypass from 1.0 to 1.5 s
+// in the mic's time.
+bool test_live_recording() {
+  const fs::path dir = fs::temp_directory_path() / "vmec_harness_live_test";
+  fs::create_directories(dir);
+  const size_t n = 2 * kSampleRate;
+  const size_t delay = 814;
+  std::vector<float> ramp(n), out(n, 0.0f);
+  for (size_t i = 0; i < n; ++i) ramp[i] = static_cast<float>(i) / n;
+  for (size_t i = delay; i < n; ++i) out[i] = 0.5f * ramp[i - delay];
+  write_pair(dir, "live", ramp, ramp);
+  {
+    std::string error;
+    vmec::WavWriter w;
+    const float* planes[] = {out.data(), out.data()};
+    w.open(dir / "live_out.wav", kSampleRate, 2, error);
+    w.write(planes, n);
+    w.close();
+  }
+  const size_t bypass_from = kSampleRate + delay, bypass_to = kSampleRate * 3 / 2 + delay;
+  std::ofstream(dir / "live.json")
+      << "{\"files\": {\"mic\": \"live_mic.wav\", \"ref\": \"live_ref.wav\", \"out\": \"live_out.wav\"}, "
+         "\"alignment\": {\"live_ref_delay_samples\": 192}, \"discontinuities\": [], "
+         "\"processing\": {\"output_delay_samples\": 814, \"changes\": ["
+         "{\"position\": 0, \"mode\": \"processed\", \"stream_delay_ms\": 48, \"output_delay_samples\": 814}, "
+         "{\"position\": " << bypass_from << ", \"mode\": \"bypass\", \"stream_delay_ms\": 48, \"output_delay_samples\": 814}, "
+         "{\"position\": " << bypass_to << ", \"mode\": \"processed\", \"stream_delay_ms\": 48, \"output_delay_samples\": 814}]}}";
+  std::ofstream(dir / "set.json") << R"({"format": 1, "recordings": [
+      {"name": "live", "base": "live", "kind": "far-end"}]})";
+
+  harness::RecordingSet set;
+  std::string error;
+  harness::Clip clip;
+  const bool loaded = set.load(dir / "set.json", dir, error) && set.build("live", clip, error);
+  if (!loaded) std::printf("      %s\n", error.c_str());
+  bool ok = loaded && clip.live_output_delay == 814 && clip.live_out.size() == n &&
+            clip.unprocessed.size() == 1 && std::fabs(clip.unprocessed[0].first - 1.0) < 1e-9 &&
+            std::fabs(clip.unprocessed[0].second - 1.5) < 1e-9;
+  for (size_t i = 0; ok && i < n; ++i)
+    ok = clip.live_out[i] == (i + delay < n ? 0.5f * ramp[i] : 0.0f);
+  fs::remove_all(dir);
+  return check(ok, "recording set aligns vm_aec's live output and reads its bypass interval");
+}
+
 }  // namespace
 
 int main() {
@@ -179,6 +224,7 @@ int main() {
   pass = test_stoi() && pass;
   pass = test_json() && pass;
   pass = test_recording_set() && pass;
+  pass = test_live_recording() && pass;
   std::printf("%s\n", pass ? "PASS" : "FAIL");
   return pass ? 0 : 1;
 }

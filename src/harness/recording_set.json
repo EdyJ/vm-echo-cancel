@@ -27,7 +27,11 @@
        {"time": 31.7, "type": "echo-path", "note": "C270 moved, handling noise clips; echo delay 2887 -> 2861 samples"},
        {"time": 61.8, "type": "echo-path", "note": "C270 moved back"}
      ]},
-    {"name": "music-long", "base": "20261127-182958_music-long", "kind": "far-end"},
+    {"name": "music-long", "base": "20261127-182958_music-long", "kind": "far-end",
+     "events": [
+       {"time": 6.42, "type": "delay-jump",
+        "note": "VoiceMeeter inserted 768 zero samples into the mic; echo delay about 2707 -> 3470 samples"}
+     ]},
     {"name": "restart", "base": "20261128-173222_restart", "kind": "far-end"}
   ],
   "synthetic": [
