@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <cstring>
@@ -12,6 +13,21 @@ namespace live {
 namespace {
 
 constexpr int kMaxWatchdogCalls = 8;
+constexpr unsigned kFlushToZero = 0x8000;      // MXCSR.FTZ
+constexpr unsigned kDenormalsAreZero = 0x0040;  // MXCSR.DAZ
+
+// Flushes denormals to zero for its scope and restores the thread's MXCSR after. AEC3's filter
+// states decay into denormals while the reference is silent, which slows processing several-fold.
+class DenormalsOff {
+ public:
+  DenormalsOff() : saved_(_mm_getcsr()) { _mm_setcsr(saved_ | kFlushToZero | kDenormalsAreZero); }
+  ~DenormalsOff() { _mm_setcsr(saved_); }
+  DenormalsOff(const DenormalsOff&) = delete;
+  DenormalsOff& operator=(const DenormalsOff&) = delete;
+
+ private:
+  const unsigned saved_;
+};
 
 int64_t qpc_now() {
   LARGE_INTEGER t;
@@ -121,6 +137,7 @@ void LiveAec::take_pending() {
 }
 
 probe::HookState LiveAec::on_in(const probe::BlockView& block) {
+  const DenormalsOff denormals_off;
   take_pending();
   probe::HookState state;
   const int delay_ms = stream_delay_ms_.load(std::memory_order_relaxed);

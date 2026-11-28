@@ -56,8 +56,8 @@ struct LiveCounters {
 };
 
 // Runs AecProcessor on the mic strip inside VoiceMeeter's callback, with the bus copied in the
-// output insert of the previous cycle as the reference. The processed mono goes to both strip
-// channels. Bypass keeps AEC3 adapting but writes the raw mic, delayed by the processed path's
+// output insert of the previous cycle as the reference, and denormals flushed to zero. The
+// processed mono goes to both strip channels. Bypass keeps AEC3 adapting but writes the raw mic, delayed by the processed path's
 // latency (AecProcessor's FIFO plus APM's own delay) so both paths stay aligned. The watchdog
 // stops calling AecProcessor after repeated over-budget calls and writes the delayed mic until
 // re-armed.

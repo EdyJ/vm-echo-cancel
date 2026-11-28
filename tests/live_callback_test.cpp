@@ -1,7 +1,8 @@
 // live::LiveAec as the block hook of probe::Probe, driven with synthetic VoiceMeeter buffers (34
 // input and 64 output insert channels, 192 samples at 48 kHz, IN then OUT each cycle):
 // - processing: strip 1 carries AecProcessor's output for the strip's mic and the previous cycle's
-//   A1, sample for sample; every other channel passes through unchanged.
+//   A1, sample for sample, with denormals flushed to zero; the callback thread's MXCSR is restored
+//   after each call; every other channel passes through unchanged.
 // - bypass: strip 1 carries the raw mic delayed by the processed path's latency (FIFO plus APM's
 //   measured delay); AEC3 keeps adapting, so after bypass the output matches the reference run again.
 // - reference anomalies: the first IN without an OUT counts as start-up; later, an IN without an
@@ -21,6 +22,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <xmmintrin.h>
 
 #include <VoicemeeterRemote.h>
 
@@ -51,6 +53,8 @@ namespace {
 
 using namespace test_signals;
 
+constexpr unsigned kFlushToZero = 0x8000;      // MXCSR.FTZ
+constexpr unsigned kDenormalsAreZero = 0x0040;  // MXCSR.DAZ
 constexpr int kBlock = 192;
 constexpr int kOtherBlock = 256;
 constexpr int kInChannels = 34;   // Banana 2.1.3.0 input insert
@@ -154,17 +158,24 @@ void test_processing() {
   VBVMR_T_AUDIOINFO info{48000, kBlock};
   probe::Probe::callback(&probe, VBVMR_CBCOMMAND_STARTING, &info, 0);
   bool passed_through = true, processed_match = true, bypass_match = true, both_channels = true;
+  bool csr_restored = true;
+  const unsigned csr = _mm_getcsr();
   for (int cycle = 0; cycle < cycles; ++cycle) {
     const size_t at = static_cast<size_t>(cycle) * kBlock;
     const bool bypass = cycle >= kProcessedCycles && cycle < kProcessedCycles + kBypassCycles;
     live.set_bypass(bypass);
     passed_through &= in.run(probe, VBVMR_CBCOMMAND_BUFFER_IN, cycle, &s.mic[at], &s.mic[at]);
 
-    // The reference run: same mic, the previous cycle's A1 (silence before the first OUT).
+    csr_restored &= _mm_getcsr() == csr;
+
+    // The reference run: same mic, the previous cycle's A1 (silence before the first OUT), with
+    // denormals flushed to zero as in the hook.
     const float* mic_planes[] = {&s.mic[at], &s.mic[at]};
     const float* ref_planes[] = {ref_l.data(), ref_r.data()};
     float* out_planes[] = {expect_l.data(), expect_r.data()};
+    _mm_setcsr(csr | kFlushToZero | kDenormalsAreZero);
     reference.process(mic_planes, ref_planes, out_planes);
+    _mm_setcsr(csr);
     reference.service();
 
     both_channels &= equal(in.write[0].data(), in.write[1].data(), kBlock);
@@ -187,6 +198,7 @@ void test_processing() {
   expect(processed_match, "processed output matches AecProcessor with the previous cycle's A1");
   expect(bypass_match, "bypass output is the mic delayed by the output delay");
   expect(both_channels, "both strip channels carry the same output");
+  expect(csr_restored, "the callback thread's MXCSR is restored");
 
   live::LiveCounters c = live.counters();
   expect(c.ref_missing_startup == 1 && c.ref_missing == 0 && c.ref_unused == 0 &&
