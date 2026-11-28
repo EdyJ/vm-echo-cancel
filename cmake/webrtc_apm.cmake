@@ -86,3 +86,21 @@ set_target_properties(webrtc::apm PROPERTIES
   INTERFACE_COMPILE_DEFINITIONS "WEBRTC_WIN;NOMINMAX;_USE_MATH_DEFINES;__STDC_FORMAT_MACROS=1"
   INTERFACE_LINK_LIBRARIES winmm)
 add_dependencies(webrtc::apm webrtc_apm_build)
+
+# Internal headers from the extracted source tree, for code that constructs AEC3 classes directly.
+# Consumers compile with the Meson build's defines and language mode so that class layouts match
+# the library; keep them to the few files that need it.
+set(_apm_internal_includes
+  "${_apm_root}/src/webrtc"
+  "${_apm_root}/src/subprojects/abseil-cpp-20240722.0")
+foreach(_dir IN LISTS _apm_internal_includes)
+  file(MAKE_DIRECTORY "${_dir}")
+endforeach()
+
+add_library(webrtc::apm_internal INTERFACE IMPORTED GLOBAL)
+set_target_properties(webrtc::apm_internal PROPERTIES
+  INTERFACE_INCLUDE_DIRECTORIES "${_apm_internal_includes}"
+  INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_apm_internal_includes}"
+  INTERFACE_COMPILE_DEFINITIONS "NDEBUG;_WINSOCKAPI_;WEBRTC_ENABLE_AVX2;WEBRTC_APM_DEBUG_DUMP=0"
+  INTERFACE_COMPILE_OPTIONS "/Zc:__cplusplus"
+  INTERFACE_LINK_LIBRARIES webrtc::apm)

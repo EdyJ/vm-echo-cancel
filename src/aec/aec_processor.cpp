@@ -1,0 +1,204 @@
+#include "aec_processor.h"
+
+#include "api/array_view.h"
+#include "api/audio/audio_processing.h"
+#include "api/scoped_refptr.h"
+
+#include <algorithm>
+#include <numeric>
+
+namespace vmec {
+
+struct AecProcessor::Engine {
+  rtc::scoped_refptr<webrtc::AudioProcessing> apm;
+  webrtc::StreamConfig mic_config;
+  webrtc::StreamConfig ref_config;
+};
+
+AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings) {
+  // Switching between mono and stereo processing rebuilds AEC3's block processor inside
+  // ProcessStream; without detection, a stereo reference is processed as stereo throughout.
+  webrtc::EchoCanceller3Config aec3 = settings.aec3;
+  aec3.filter.export_linear_aec_output = settings.export_linear;
+  aec3.multi_channel.detect_stereo_content = false;
+  std::optional<webrtc::EchoCanceller3Config> multichannel = settings.aec3_multichannel;
+  if (multichannel) {
+    multichannel->filter.export_linear_aec_output = settings.export_linear;
+    multichannel->multi_channel.detect_stereo_content = false;
+  }
+
+  auto engine = std::make_unique<Engine>();
+  engine->apm = webrtc::AudioProcessingBuilder()
+                    .SetEchoControlFactory(std::make_unique<Aec3Factory>(aec3, multichannel))
+                    .Create();
+  webrtc::AudioProcessing::Config config;
+  config.echo_canceller.enabled = true;
+  config.echo_canceller.mobile_mode = false;
+  config.echo_canceller.export_linear_aec_output = settings.export_linear;
+  config.echo_canceller.enforce_high_pass_filtering = settings.high_pass;
+  config.high_pass_filter.enabled = settings.high_pass;
+  config.pipeline.multi_channel_render = settings.ref_channels > 1;
+  engine->apm->ApplyConfig(config);
+
+  engine->mic_config = webrtc::StreamConfig(settings.sample_rate, 1);
+  engine->ref_config = webrtc::StreamConfig(settings.sample_rate, settings.ref_channels);
+  // Initializing with the stream formats up front keeps the first process calls from doing it.
+  const webrtc::ProcessingConfig formats = {
+      {engine->mic_config, engine->mic_config, engine->ref_config, engine->ref_config}};
+  engine->apm->Initialize(formats);
+  return engine.release();
+}
+
+AecSettings recommended_aec_settings() {
+  AecSettings s;
+  s.reset_after_pause = false;
+  s.stream_delay_ms = 48;
+  for (webrtc::EchoCanceller3Config* c : {&s.aec3, &*s.aec3_multichannel}) {
+    c->delay.use_external_delay_estimator = true;
+    c->filter.refined.length_blocks = 20;
+    c->filter.coarse.length_blocks = 20;
+    c->filter.refined_initial.length_blocks = 20;
+    c->filter.coarse_initial.length_blocks = 20;
+    c->suppressor.nearend_tuning.mask_lf.enr_transparent = 2.0f;
+    c->suppressor.nearend_tuning.mask_lf.enr_suppress = 4.0f;
+    c->suppressor.nearend_tuning.mask_hf.enr_transparent = 0.5f;
+    c->suppressor.nearend_tuning.mask_hf.enr_suppress = 1.5f;
+  }
+  return s;
+}
+
+AecProcessor::AecProcessor(const AecSettings& settings)
+    : settings_(settings),
+      frame_samples_(settings.sample_rate / 100),
+      latency_samples_(frame_samples_ - std::gcd(frame_samples_, settings.block_samples)),
+      stream_delay_ms_(settings.stream_delay_ms) {
+  active_ = make_engine(settings_);
+  standby_.store(make_engine(settings_), std::memory_order_release);
+
+  in_mic_.assign(frame_samples_, 0.0f);
+  for (auto& channel : in_ref_) channel.assign(frame_samples_, 0.0f);
+  frame_out_.assign(frame_samples_, 0.0f);
+
+  // Peak occupancy: the latency plus the frames completed within one block.
+  const int frames_per_block = settings.block_samples / frame_samples_ + 1;
+  out_ring_.assign(latency_samples_ + (frames_per_block + 1) * frame_samples_, 0.0f);
+  out_write_ = latency_samples_;
+}
+
+AecProcessor::~AecProcessor() {
+  delete active_;
+  delete standby_.load(std::memory_order_acquire);
+  delete retired_.load(std::memory_order_acquire);
+}
+
+void AecProcessor::process(const float* const* mic, const float* const* ref, float* const* out) {
+  const int block = settings_.block_samples;
+  for (int done = 0; done < block;) {
+    const int n = std::min(block - done, frame_samples_ - in_fill_);
+    for (int i = 0; i < n; ++i) {
+      in_mic_[in_fill_ + i] = 0.5f * (mic[0][done + i] + mic[1][done + i]);
+      in_ref_[0][in_fill_ + i] = ref[0][done + i];
+      in_ref_[1][in_fill_ + i] = ref[1][done + i];
+    }
+    in_fill_ += n;
+    done += n;
+    if (in_fill_ == frame_samples_) {
+      process_frame();
+      in_fill_ = 0;
+    }
+  }
+
+  const size_t size = out_ring_.size();
+  for (int i = 0; i < block; ++i) {
+    out[0][i] = out_ring_[out_read_];
+    out_read_ = out_read_ + 1 == size ? 0 : out_read_ + 1;
+  }
+  for (int i = 0; i < block; ++i) out[1][i] = out[0][i];
+}
+
+void AecProcessor::process_frame() {
+  apply_pending_reset();
+  bool linear = false;
+  if (settings_.enabled) {
+    linear = run_engine(*active_);
+  } else {
+    std::copy(in_mic_.begin(), in_mic_.end(), frame_out_.begin());
+  }
+
+  ++current_.frames;
+  if (settings_.enabled) update_stats();
+  if (current_.frames % settings_.stats_interval_frames == 0) stats_.store(current_);
+
+  if (tap_) tap_->on_frame({current_.frames - 1, in_mic_.data(), frame_out_.data(),
+                            linear ? linear_.data() : nullptr});
+
+  const size_t size = out_ring_.size();
+  for (int i = 0; i < frame_samples_; ++i) {
+    out_ring_[out_write_] = frame_out_[i];
+    out_write_ = out_write_ + 1 == size ? 0 : out_write_ + 1;
+  }
+}
+
+bool AecProcessor::run_engine(Engine& engine) {
+  if (settings_.ref_channels == 1) {
+    for (int i = 0; i < frame_samples_; ++i)
+      in_ref_[0][i] = 0.5f * (in_ref_[0][i] + in_ref_[1][i]);
+  }
+  const float* const ref[] = {in_ref_[0].data(), in_ref_[1].data()};
+  const float* const mic[] = {in_mic_.data()};
+  float* const dest[] = {frame_out_.data()};
+  if (engine.apm->AnalyzeReverseStream(ref, engine.ref_config) != 0) ++current_.apm_errors;
+  const int delay_ms = stream_delay_ms_.load(std::memory_order_relaxed);
+  if (delay_ms >= 0) engine.apm->set_stream_delay_ms(delay_ms);
+  if (engine.apm->ProcessStream(mic, engine.mic_config, engine.mic_config, dest) != 0) {
+    ++current_.apm_errors;
+    std::copy(in_mic_.begin(), in_mic_.end(), frame_out_.begin());
+  }
+  return settings_.export_linear &&
+         engine.apm->GetLinearAecOutput(
+             rtc::ArrayView<std::array<float, kLinearSamples>>(&linear_, 1));
+}
+
+void AecProcessor::apply_pending_reset() {
+  const uint64_t requests = reset_requests_.load(std::memory_order_acquire);
+  if (requests == reset_requests_seen_) return;
+  // The retired slot must be free before an engine can go into it.
+  if (retired_.load(std::memory_order_acquire) != nullptr) return;
+  Engine* fresh = standby_.exchange(nullptr, std::memory_order_acq_rel);
+  if (fresh == nullptr) return;
+  retired_.store(active_, std::memory_order_release);
+  active_ = fresh;
+  reset_requests_seen_ = requests;
+  ++current_.resets;
+  current_.erl_db = current_.erle_db = current_.divergent_filter_fraction =
+      std::numeric_limits<double>::quiet_NaN();
+  current_.delay_ms = -1;
+  stats_.store(current_);
+}
+
+void AecProcessor::update_stats() {
+  // APM queues one stats entry per frame and drops new ones while the queue is full, so reading
+  // every frame keeps them current.
+  const webrtc::AudioProcessingStats s = active_->apm->GetStatistics();
+  if (s.echo_return_loss) current_.erl_db = *s.echo_return_loss;
+  if (s.echo_return_loss_enhancement) current_.erle_db = *s.echo_return_loss_enhancement;
+  if (s.divergent_filter_fraction) current_.divergent_filter_fraction = *s.divergent_filter_fraction;
+  if (s.delay_ms) current_.delay_ms = *s.delay_ms;
+}
+
+void AecProcessor::request_reset() { reset_requests_.fetch_add(1, std::memory_order_acq_rel); }
+
+bool AecProcessor::service() {
+  bool worked = false;
+  if (Engine* retired = retired_.exchange(nullptr, std::memory_order_acq_rel)) {
+    delete retired;
+    worked = true;
+  }
+  if (standby_.load(std::memory_order_acquire) == nullptr) {
+    standby_.store(make_engine(settings_), std::memory_order_release);
+    worked = true;
+  }
+  return worked;
+}
+
+}  // namespace vmec

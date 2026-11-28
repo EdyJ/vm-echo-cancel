@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "convergence_seconds": 5.0,
+  "recordings": [
+    {"name": "music", "base": "20261127-181001_music", "kind": "far-end"},
+    {"name": "farend-speech-1", "base": "20261127-181306_farend-speech", "kind": "far-end"},
+    {"name": "farend-speech-2", "base": "20261127-181417_farend-speech", "kind": "far-end"},
+    {"name": "farend-speech-3", "base": "20261127-181516_farend-speech", "kind": "far-end",
+     "events": [
+       {"time": 2.676, "type": "delay-jump",
+        "note": "VoiceMeeter inserted 960 zero samples into the mic; echo delay 2607 -> 3565 samples"}
+     ]},
+    {"name": "nearend", "base": "20261127-181704_nearend", "kind": "near-end"},
+    {"name": "dt-music", "base": "20261127-181932_dt-music", "kind": "double-talk",
+     "far_end_only": [[0.0, 4.4], [14.9, 20.9], [31.7, 36.0], [47.7, 52.6], [66.0, 70.7], [82.0, 85.7]]},
+    {"name": "dt-speech", "base": "20261127-182153_dt-speech", "kind": "double-talk",
+     "far_end_only": [[13.1, 16.2], [28.6, 32.4], [56.1, 60.8], [71.5, 74.6]]},
+    {"name": "volume-change", "base": "20261127-182547_volume-change", "kind": "far-end",
+     "events": [
+       {"time": 21.7, "type": "echo-gain", "note": "X4 knob up, echo +9 dB"},
+       {"time": 41.0, "type": "echo-gain", "note": "X4 knob down"},
+       {"time": 59.2, "type": "ref-gain", "note": "player volume down, reference -9.5 dB"},
+       {"time": 76.6, "type": "ref-gain", "note": "player volume partly up"}
+     ]},
+    {"name": "mic-moved", "base": "20261127-182741_mic-moved", "kind": "far-end",
+     "events": [
+       {"time": 31.7, "type": "echo-path", "note": "C270 moved, handling noise clips; echo delay 2887 -> 2861 samples"},
+       {"time": 61.8, "type": "echo-path", "note": "C270 moved back"}
+     ]},
+    {"name": "music-long", "base": "20261127-182958_music-long", "kind": "far-end"},
+    {"name": "restart", "base": "20261128-173222_restart", "kind": "far-end"}
+  ],
+  "synthetic": [
+    {"name": "syn-dt-speech", "type": "mix", "far": "farend-speech-1", "near": "nearend", "near_start": 10.0},
+    {"name": "syn-dt-music", "type": "mix", "far": "music", "near": "nearend", "near_start": 10.0},
+    {"name": "syn-jump-music", "type": "mic-shift", "source": "music-long",
+     "shifts": [{"time": 60.0, "samples": 960}, {"time": 120.0, "samples": 960},
+                {"time": 180.0, "samples": -960}, {"time": 240.0, "samples": -960}]},
+    {"name": "syn-jump-speech", "type": "mic-shift", "source": "farend-speech-1",
+     "shifts": [{"time": 20.0, "samples": 960}, {"time": 40.0, "samples": -960}]},
+    {"name": "syn-gap-music", "type": "gap", "source": "music-long",
+     "gaps": [{"time": 60.0, "seconds": 0.3}, {"time": 120.0, "seconds": 0.3, "mic_shift": 960},
+              {"time": 180.0, "seconds": 25.0}]}
+  ]
+}

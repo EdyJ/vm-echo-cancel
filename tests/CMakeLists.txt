@@ -2,6 +2,14 @@ add_executable(smoke_aec3 smoke_aec3.cpp)
 target_link_libraries(smoke_aec3 PRIVATE webrtc::apm)
 add_test(NAME smoke_aec3 COMMAND smoke_aec3)
 
+add_executable(aec3_factory_parity aec3_factory_parity.cpp)
+target_link_libraries(aec3_factory_parity PRIVATE vmec_aec3_factory)
+add_test(NAME aec3_factory_parity COMMAND aec3_factory_parity)
+
+add_executable(aec_processor aec_processor_test.cpp)
+target_link_libraries(aec_processor PRIVATE vmec_aec)
+add_test(NAME aec_processor COMMAND aec_processor)
+
 add_executable(spsc_ring spsc_ring_test.cpp)
 target_link_libraries(spsc_ring PRIVATE vmec_common)
 add_test(NAME spsc_ring COMMAND spsc_ring)
@@ -9,6 +17,10 @@ add_test(NAME spsc_ring COMMAND spsc_ring)
 add_executable(wav_writer wav_writer_test.cpp)
 target_link_libraries(wav_writer PRIVATE vmec_common)
 add_test(NAME wav_writer COMMAND wav_writer)
+
+add_executable(wav_reader wav_reader_test.cpp)
+target_link_libraries(wav_reader PRIVATE vmec_common)
+add_test(NAME wav_reader COMMAND wav_reader)
 
 add_executable(probe_capture probe_capture_test.cpp)
 target_link_libraries(probe_capture PRIVATE vm_probe_core)
@@ -18,3 +30,7 @@ add_executable(vmremote_load vmremote_load.cpp)
 target_link_libraries(vmremote_load PRIVATE vmremote)
 add_test(NAME vmremote_load COMMAND vmremote_load)
 set_tests_properties(vmremote_load PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(harness_core harness_core_test.cpp)
+target_link_libraries(harness_core PRIVATE aec_harness_core)
+add_test(NAME harness_core COMMAND harness_core)
