@@ -433,8 +433,11 @@ void write_timeseries(const std::filesystem::path& path, const Clip& clip, const
       s[4] += fr.out_low[k];
       s[5] += fr.linear[k];
     }
-    const size_t last = std::min(w + 9, processed.frames.size() - 1);
-    const auto& st = processed.frames[last];
+    // Live recordings have no AEC3 metrics per frame.
+    const Processed::Frame none = {static_cast<float>(kNaN), static_cast<float>(kNaN), -1};
+    const auto& st = processed.frames.empty()
+                         ? none
+                         : processed.frames[std::min(w + 9, processed.frames.size() - 1)];
     std::fprintf(f, "%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.2f,%.2f,%d,%.2f\n", fr.time(w),
                  to_db(s[0] / 10), to_db(s[1] / 10), to_db(s[2] / 10), to_db(s[3] / 10),
                  to_db(s[4] / 10), to_db(s[5] / 10), fr.far_active[w + 9], fr.near_active[w + 9],
