@@ -70,8 +70,8 @@ build\src\live\Release\vm_aec.exe [--delay-ms N] [--no-calibrate] [--bypass] [--
                                   [--priority normal|above|high]
 ```
 
-- `--delay-ms` is the echo delay reported to AEC3 (default 48, the reference machine's). AEC3 applies it in whole 4 ms blocks, rounding down.
-- The echo delay is measured continuously on a worker thread (GCC-PHAT on 1 s windows, 10–200 ms). After 10 usable windows the log reports the calibrated value next to the configured one and a suggested stream delay: the largest multiple of 4 ms at or below the lowest delay seen so far. It is applied only when you press `a`. Jumps, such as VoiceMeeter inserting zeros into the mic, are logged with their time and size.
+- `--delay-ms` is the echo delay reported to AEC3 (default 44, the reference machine's, from `recommended_aec_settings()`). AEC3 applies it in whole 4 ms blocks, rounding down.
+- The echo delay is measured continuously on a worker thread (GCC-PHAT on 1 s windows, 10–200 ms). After 10 usable windows the log reports the calibrated value next to the configured one and a suggested stream delay: the largest multiple of 4 ms at least one 4 ms block below the lowest delay seen so far. It is applied only when you press `a`. Jumps, such as VoiceMeeter inserting zeros into the mic, are logged with their time and size. While the measured echo delay is less than 1 ms above the stream delay, the status line and the log warn: echo arriving before the stream delay is outside AEC3's filter.
 - Keys: `b` bypass on/off, `a` adopt the suggested delay, `r` reset AEC3, `m` marker, `w` re-arm the watchdog, `q` quit.
 - Bypass keeps AEC3 adapting and outputs the raw mic delayed by the processed path's latency: `AecProcessor`'s FIFO plus APM's own delay, measured at start-up (814 samples at 48 kHz / 192). Switching therefore never shifts the output in time.
 - The watchdog stops calling `AecProcessor` after 3 over-budget calls within 1 s and outputs the delayed mic until re-armed with `w`.

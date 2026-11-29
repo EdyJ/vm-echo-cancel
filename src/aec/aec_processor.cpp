@@ -52,13 +52,13 @@ AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings) {
 AecSettings recommended_aec_settings() {
   AecSettings s;
   s.reset_after_pause = false;
-  s.stream_delay_ms = 48;
+  s.stream_delay_ms = 44;
   for (webrtc::EchoCanceller3Config* c : {&s.aec3, &*s.aec3_multichannel}) {
     c->delay.use_external_delay_estimator = true;
-    c->filter.refined.length_blocks = 20;
-    c->filter.coarse.length_blocks = 20;
-    c->filter.refined_initial.length_blocks = 20;
-    c->filter.coarse_initial.length_blocks = 20;
+    c->filter.refined.length_blocks = 21;
+    c->filter.coarse.length_blocks = 21;
+    c->filter.refined_initial.length_blocks = 21;
+    c->filter.coarse_initial.length_blocks = 21;
     c->suppressor.nearend_tuning.mask_lf.enr_transparent = 2.0f;
     c->suppressor.nearend_tuning.mask_lf.enr_suppress = 4.0f;
     c->suppressor.nearend_tuning.mask_hf.enr_transparent = 0.5f;

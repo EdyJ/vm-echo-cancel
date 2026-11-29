@@ -26,8 +26,10 @@ class DelayTracker {
     double jump_ms = 3.0;     // a window this far from the level is a jump candidate
     int jump_windows = 3;     // consecutive candidates within jump_ms / 2 of each other
     // Suggested stream delay: the lowest level minus margin_ms, rounded down to a multiple of
-    // step_ms. AEC3 applies the external delay in whole 4 ms blocks, rounding down.
-    double margin_ms = 0.0;
+    // step_ms. AEC3 applies the external delay in whole 4 ms blocks, rounding down; the margin
+    // keeps one block between the window start and the shortest echo, since the delay band moves
+    // between sessions.
+    double margin_ms = 4.0;
     double step_ms = 4.0;
   };
 

@@ -1,8 +1,8 @@
 // live::DelayTracker on 192-sample blocks:
 // - synthetic: a speech-like reference echoed 60 ms late, then 80 ms late from 30 s, with a silent
 //   stretch and mic noise. The calibration reports 60 ms, the jump is found once at 30 s, the level
-//   range is 60-80 ms and the suggested stream delay 60 ms (a whole 4 ms block); silent windows
-//   are rejected.
+//   range is 60-80 ms and the suggested stream delay 56 ms (whole 4 ms blocks, one block below the
+//   lowest level); silent windows are rejected.
 // - recorded: M2's music-long take (when captures/ holds it), with the reference one block late as
 //   in the live input insert. The level stays in the 54-75 ms echo band measured in M1, less the
 //   4 ms block. The one jump is the 768 zero samples VoiceMeeter inserted into the mic at 6.42 s.
@@ -65,7 +65,7 @@ void test_synthetic() {
   expect(tracker.min_level_ms() && std::fabs(*tracker.min_level_ms() - 60.0) < 0.05 &&
              tracker.max_level_ms() && std::fabs(*tracker.max_level_ms() - 80.0) < 0.05,
          "level range 60-80 ms");
-  expect(tracker.suggested_stream_delay_ms() == 60, "suggested stream delay 60 ms");
+  expect(tracker.suggested_stream_delay_ms() == 56, "suggested stream delay 56 ms");
   expect(tracker.rejected_windows() >= 4, "silent windows rejected");
   expect(tracker.jumps().size() == 1, "one jump");
   if (tracker.jumps().size() == 1) {
@@ -99,7 +99,7 @@ void test_recorded() {
   expect(tracker.min_level_ms() && *tracker.min_level_ms() >= 50.0 && tracker.max_level_ms() &&
              *tracker.max_level_ms() <= 71.0,
          "music-long level within 50-71 ms");
-  expect(tracker.suggested_stream_delay_ms() == 52, "music-long suggests 52 ms");
+  expect(tracker.suggested_stream_delay_ms() == 48, "music-long suggests 48 ms");
   expect(tracker.jumps().size() == 1, "music-long has one jump");
   if (tracker.jumps().size() == 1) {
     const auto& j = tracker.jumps()[0];
