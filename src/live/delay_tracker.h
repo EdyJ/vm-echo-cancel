@@ -25,7 +25,10 @@ class DelayTracker {
     int level_windows = 5;
     double jump_ms = 3.0;     // a window this far from the level is a jump candidate
     int jump_windows = 3;     // consecutive candidates within jump_ms / 2 of each other
-    double margin_ms = 2.0;   // suggested stream delay: the lowest level minus this
+    // Suggested stream delay: the lowest level minus margin_ms, rounded down to a multiple of
+    // step_ms. AEC3 applies the external delay in whole 4 ms blocks, rounding down.
+    double margin_ms = 0.0;
+    double step_ms = 4.0;
   };
 
   struct Jump {
@@ -53,8 +56,8 @@ class DelayTracker {
   // Range of the level since the start, counted once level_windows windows agree.
   std::optional<double> min_level_ms() const { return min_level_ms_; }
   std::optional<double> max_level_ms() const { return max_level_ms_; }
-  // Whole milliseconds a few below the lowest level, as AecSettings::stream_delay_ms; available
-  // once calibrated.
+  // As AecSettings::stream_delay_ms, from the lowest level (see Options); available once
+  // calibrated.
   std::optional<int> suggested_stream_delay_ms() const;
   const std::vector<Jump>& jumps() const { return jumps_; }
 

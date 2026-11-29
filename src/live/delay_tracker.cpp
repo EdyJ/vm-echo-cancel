@@ -95,7 +95,8 @@ std::optional<double> DelayTracker::level_ms() const {
 
 std::optional<int> DelayTracker::suggested_stream_delay_ms() const {
   if (!calibrated_ms_ || !min_level_ms_) return std::nullopt;
-  return static_cast<int>(std::floor(*min_level_ms_ - options_.margin_ms));
+  const double step = options_.step_ms;
+  return static_cast<int>(std::floor((*min_level_ms_ - options_.margin_ms) / step) * step);
 }
 
 double DelayTracker::median(std::vector<double> values) {
