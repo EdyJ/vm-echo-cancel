@@ -34,6 +34,9 @@ constexpr DWORD kLoopMs = 50;
 constexpr DWORD kWorkerMs = 5;
 constexpr double kStatusSeconds = 1.0;
 constexpr double kPauseMs = 50.0;
+// Warn while the echo delay is less than this above the stream delay: echo arriving before the
+// stream delay is outside AEC3's filter.
+constexpr double kLowDelayMarginMs = 1.0;
 constexpr size_t kAudioSlots = 2048;
 constexpr int kRecordedStreams = 3;
 
@@ -41,7 +44,7 @@ const char* const kUsage =
     "usage: vm_aec [--delay-ms N] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]\n"
     "              [--seconds N] [--log FILE] [--strip-channels L,R] [--ref-channels L,R]\n"
     "              [--priority normal|above|high]\n"
-    "  --delay-ms N          echo delay reported to AEC3 (default 48)\n"
+    "  --delay-ms N          echo delay reported to AEC3 (default 44, from recommended_aec_settings())\n"
     "  --no-calibrate        do not measure the echo delay\n"
     "  --bypass              start in bypass\n"
     "  --record LABEL        record DIR/<yyyymmdd-hhmmss>_LABEL_{mic,ref,out}.wav + .json\n"
@@ -58,7 +61,7 @@ const char* const kKeys =
     "      w re-arm the watchdog, q quit\n";
 
 struct Options {
-  int delay_ms = 48;
+  int delay_ms = vmec::recommended_aec_settings().stream_delay_ms;
   bool calibrate = true;
   bool bypass = false;
   std::string label;
@@ -420,6 +423,8 @@ int main(int argc, char** argv) {
   bool calibration_reported = false;
   std::optional<int> suggestion_reported;
   size_t jumps_reported = 0;
+  bool low_delay = false;
+  uint64_t low_delay_warnings = 0;
   double next_status = kStatusSeconds;
 
   auto drain_events = [&]() {
@@ -541,6 +546,19 @@ int main(int argc, char** argv) {
       log("[%8.3f] echo delay jump %+.1f ms: %.1f -> %.1f ms, at audio time %.1f s\n", now,
           j.to_ms - j.from_ms, j.from_ms, j.to_ms, j.time_seconds);
     }
+    const bool low = view.level && *view.level < live.stream_delay_ms() + kLowDelayMarginMs;
+    if (low != low_delay) {
+      low_delay = low;
+      if (low) {
+        ++low_delay_warnings;
+        log("[%8.3f] WARNING: echo delay %.1f ms is less than %.0f ms above the stream delay %d ms; "
+            "echo arriving before the stream delay is not cancelled\n",
+            now, *view.level, kLowDelayMarginMs, live.stream_delay_ms());
+      } else {
+        log("[%8.3f] echo delay %s ms is back above the stream delay %d ms + %.0f ms\n", now,
+            ms_or_dash(view.level).c_str(), live.stream_delay_ms(), kLowDelayMarginMs);
+      }
+    }
 
     if (now >= next_status) {
       next_status += kStatusSeconds;
@@ -554,6 +572,7 @@ int main(int argc, char** argv) {
                   std::to_string(view.suggested.value_or(-1));
         else
           echo += " (calibrating " + std::to_string(view.accepted) + "/10)";
+        if (low_delay) echo += " WARNING: echo delay near the stream delay";
       }
       char rec[32] = "";
       if (writer) std::snprintf(rec, sizeof rec, " | rec %.0f s", writer->seconds_recorded());
@@ -619,11 +638,11 @@ int main(int argc, char** argv) {
       static_cast<unsigned long long>(probe.oversize_blocks.load()));
   if (view.enabled)
     log("  echo delay: calibrated %s ms, range %s-%s ms, %zu jumps, %d/%d windows accepted; "
-        "stream delay %d ms (configured %d), suggested %d\n",
+        "stream delay %d ms (configured %d), suggested %d; %llu low-delay warnings\n",
         ms_or_dash(view.calibrated).c_str(), ms_or_dash(view.min).c_str(),
         ms_or_dash(view.max).c_str(), view.jumps.size(), view.accepted,
         view.accepted + view.rejected, live.stream_delay_ms(), options.delay_ms,
-        view.suggested.value_or(-1));
+        view.suggested.value_or(-1), static_cast<unsigned long long>(low_delay_warnings));
   probe::signal_stopped();
   if (g_log != nullptr) std::fclose(g_log);
   return exit_code;
