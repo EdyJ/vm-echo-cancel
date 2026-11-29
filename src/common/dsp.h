@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace harness {
+namespace vmec {
 
 using Complex = std::complex<double>;
 
@@ -33,4 +33,4 @@ int gcc_phat_delay(const float* mic, const float* ref, size_t count, int min_lag
 double energy(const float* x, size_t count);
 double to_db(double power);  // 10 log10, floored at -200 dB
 
-}  // namespace harness
+}  // namespace vmec

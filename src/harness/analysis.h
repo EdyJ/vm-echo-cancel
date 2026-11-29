@@ -23,18 +23,13 @@ struct Processed {
   };
   std::vector<Frame> frames;  // AEC3's reported metrics per 10 ms frame
   int latency_samples = 0;       // AecProcessor's FIFO
-  int engine_delay_samples = 0;  // APM's own, see measure_engine_delay()
+  int engine_delay_samples = 0;  // APM's own, see vmec::measure_engine_delay()
   uint64_t resets = 0;
   uint64_t apm_errors = 0;
   double seconds_per_audio_second = 0.0;  // processing time
 };
 
 Processed process_clip(const Clip& clip, const vmec::AecSettings& settings);
-
-// The delay APM adds on top of the processor latency (AEC3's block framing and band splitting),
-// in samples: the lag that best aligns the output with the input for white noise at the mic and
-// a silent reference.
-int measure_engine_delay(const vmec::AecSettings& settings);
 
 using Values = std::vector<std::pair<std::string, double>>;
 

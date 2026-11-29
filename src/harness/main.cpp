@@ -21,17 +21,19 @@ namespace fs = std::filesystem;
 void usage() {
   std::printf(
       "usage: aec_harness [--captures DIR] [--manifest FILE] [--out DIR] [--clips A,B,...]\n"
-      "                   [--preset NAME] [--set KEY=VALUE]... [--no-audio] [--list] [--keys]\n"
+      "                   [--preset NAME] [--set KEY=VALUE]... [--live] [--no-audio] [--list]\n"
+      "                   [--keys]\n"
       "\n"
       "  --captures DIR   recordings and sidecars (default: captures)\n"
       "  --manifest FILE  recording set (default: src/harness/recording_set.json)\n"
-      "  --out DIR        output directory (default: build/m2/<preset>)\n"
+      "  --out DIR        output directory (default: build/m2/<preset>, or build/m3/live)\n"
       "  --clips LIST     comma-separated clip names (default: all)\n"
       "  --preset NAME    starting settings:");
   for (const auto& p : harness::preset_names()) std::printf(" %s", p.c_str());
   std::printf(
       " (default: recommended)\n"
       "  --set KEY=VALUE  change one setting after the preset; repeatable\n"
+      "  --live           measure vm_aec's recorded output instead of processing the clips\n"
       "  --no-audio       metrics only, no WAV files\n"
       "  --list           list the clips and exit\n"
       "  --keys           list the settings with their values and exit\n");
@@ -101,13 +103,22 @@ bool write_mono(const fs::path& path, const std::vector<float>& x, int rate, std
   return w.open(path, rate, 1, error) && w.write(planes, x.size()) && w.close();
 }
 
+// The live output recorded by vm_aec, already aligned with the mic. It has no linear output or
+// AEC3 metrics per frame; latency_samples holds the whole output delay.
+harness::Processed live_processed(const harness::Clip& clip) {
+  harness::Processed p;
+  p.out = clip.live_out;
+  p.latency_samples = clip.live_output_delay;
+  return p;
+}
+
 bool write_audio(const fs::path& dir, const harness::Clip& clip, const harness::Processed& p,
                  std::string& error) {
   vmec::WavWriter ab;
   const float* planes[] = {clip.mic.data(), p.out.data()};
   if (!write_mono(dir / "in.wav", clip.mic, clip.sample_rate, error) ||
       !write_mono(dir / "out.wav", p.out, clip.sample_rate, error) ||
-      !write_mono(dir / "linear.wav", p.linear, 16000, error) ||
+      (!p.linear.empty() && !write_mono(dir / "linear.wav", p.linear, 16000, error)) ||
       !ab.open(dir / "ab.wav", clip.sample_rate, 2, error) || !ab.write(planes, clip.mic.size()) ||
       !ab.close())
     return false;
@@ -123,7 +134,7 @@ int main(int argc, char** argv) {
   fs::path captures = "captures", manifest = "src/harness/recording_set.json", out_dir;
   std::string preset = "recommended";
   std::vector<std::string> sets, only;
-  bool audio = true, list = false, keys = false;
+  bool audio = true, list = false, keys = false, live = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -139,6 +150,7 @@ int main(int argc, char** argv) {
     else if (a == "--clips") only = split(next(), ',');
     else if (a == "--preset") preset = next();
     else if (a == "--set") sets.push_back(next());
+    else if (a == "--live") live = true;
     else if (a == "--no-audio") audio = false;
     else if (a == "--list") list = true;
     else if (a == "--keys") keys = true;
@@ -174,7 +186,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (only.empty()) only = set.names();
-  if (out_dir.empty()) out_dir = fs::path("build") / "m2" / preset;
+  if (out_dir.empty()) out_dir = live ? fs::path("build") / "m3" / "live" : fs::path("build") / "m2" / preset;
   fs::create_directories(out_dir);
 
   harness::Clip nearend;
@@ -201,9 +213,14 @@ int main(int argc, char** argv) {
       ++failures;
       continue;
     }
+    if (live && clip.live_out.empty()) {
+      std::printf("%s: no live output (not a vm_aec recording)\n", name.c_str());
+      ++failures;
+      continue;
+    }
     const fs::path dir = out_dir / name;
     fs::create_directories(dir);
-    const harness::Processed p = harness::process_clip(clip, settings);
+    const harness::Processed p = live ? live_processed(clip) : harness::process_clip(clip, settings);
     const harness::ClipMetrics m =
         harness::analyze(clip, p, set.convergence_seconds(), floor, dir / "timeseries.csv");
     const std::string json = metrics_json(clip, p, m);
@@ -270,7 +287,10 @@ int main(int argc, char** argv) {
   std::ofstream(out_dir / "metrics.json") << all_json << "\n]\n";
 
   std::ofstream md(out_dir / "summary.md");
-  md << "# AEC harness: preset `" << preset << "`\n\n";
+  if (live)
+    md << "# AEC harness: live output recorded by vm_aec\n\n";
+  else
+    md << "# AEC harness: preset `" << preset << "`\n\n";
   md << "Settings changed from AecSettings{}:" << (changes.empty() ? " none" : "") << "\n\n";
   for (const auto& line : changes) md << "- `" << line << "`\n";
   md << "\nMic noise floor (nearend, 10th percentile of 100 ms levels above 100 Hz): "

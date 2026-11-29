@@ -27,10 +27,11 @@ struct CaptureInfo {
   bool insert_test = false;
 };
 
-// Drains the probe's audio ring on its own thread into mic/ref WAV pairs with a JSON sidecar each.
-// Blocks are placed by engine cycle, so mic sample n and ref sample n always come from the same
-// cycle; a missing block becomes zeros. A new pair starts at each VoiceMeeter STARTING, or when
-// the sample rate or samples per call change.
+// Drains the probe's audio ring on its own thread into mic/ref WAV pairs with a JSON sidecar each,
+// plus an out file with the block hook's output when the probe has one. Blocks are placed by
+// engine cycle, so sample n of every file comes from the same cycle; a missing block becomes
+// zeros. A new set starts at each VoiceMeeter STARTING, or when the sample rate or samples per
+// call change.
 class CaptureWriter {
  public:
   CaptureWriter(Probe& probe, CaptureInfo info);
@@ -59,6 +60,11 @@ class CaptureWriter {
     double gap_ms;      // time between the blocks on either side
   };
 
+  struct HookChange {
+    uint64_t position;  // file frame of the first block in the new state
+    HookState state;
+  };
+
   struct Segment {
     uint32_t id = 0;
     int file_index = 0;
@@ -68,10 +74,10 @@ class CaptureWriter {
     uint64_t first_cycle = 0;
     int64_t start_qpc = 0;
     std::string start_utc;
-    vmec::WavWriter wav[2];
+    vmec::WavWriter wav[kStreams];
 
-    uint64_t position_origin[2] = {0, 0};
-    bool has_position_origin[2] = {false, false};
+    uint64_t position_origin[kStreams] = {};
+    bool has_position_origin[kStreams] = {};
     uint64_t position_mismatches = 0;  // times a stream's sample position slipped against its cycle
     uint64_t duplicate_blocks = 0;
 
@@ -91,7 +97,13 @@ class CaptureWriter {
 
     std::vector<ZeroFill> fills;
     uint64_t fills_omitted = 0;
-    uint64_t fill_frames[2] = {0, 0};
+    uint64_t fill_frames[kStreams] = {};
+
+    bool has_hook_state = false;
+    HookState hook_state;
+    std::vector<HookChange> hook_changes;
+    uint64_t hook_changes_omitted = 0;
+    std::vector<uint64_t> markers;  // file frames
 
     uint32_t ring_drops = 0;
     uint32_t oversize = 0;
@@ -103,11 +115,13 @@ class CaptureWriter {
   void close_segment();
   void end_cycle();
   bool zero_fill(Stream stream, uint64_t frames, const char* reason);
+  void track_hook_state(const AudioBlock& block, uint64_t position);
   void write_sidecar(bool final);
   void fail(const std::string& message);
 
   Probe& probe_;
   const CaptureInfo info_;
+  const int streams_;  // In and Out, plus Processed when the probe has a block hook
   int64_t qpc_frequency_ = 0;
   std::unique_ptr<Segment> segment_;
   int files_opened_ = 0;

@@ -52,19 +52,55 @@ AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings) {
 AecSettings recommended_aec_settings() {
   AecSettings s;
   s.reset_after_pause = false;
-  s.stream_delay_ms = 48;
+  s.stream_delay_ms = 44;
   for (webrtc::EchoCanceller3Config* c : {&s.aec3, &*s.aec3_multichannel}) {
     c->delay.use_external_delay_estimator = true;
-    c->filter.refined.length_blocks = 20;
-    c->filter.coarse.length_blocks = 20;
-    c->filter.refined_initial.length_blocks = 20;
-    c->filter.coarse_initial.length_blocks = 20;
+    c->filter.refined.length_blocks = 21;
+    c->filter.coarse.length_blocks = 21;
+    c->filter.refined_initial.length_blocks = 21;
+    c->filter.coarse_initial.length_blocks = 21;
     c->suppressor.nearend_tuning.mask_lf.enr_transparent = 2.0f;
     c->suppressor.nearend_tuning.mask_lf.enr_suppress = 4.0f;
     c->suppressor.nearend_tuning.mask_hf.enr_transparent = 0.5f;
     c->suppressor.nearend_tuning.mask_hf.enr_suppress = 1.5f;
   }
   return s;
+}
+
+int measure_engine_delay(const AecSettings& settings) {
+  AecProcessor processor(settings);
+  const size_t block = static_cast<size_t>(settings.block_samples);
+  const size_t n = static_cast<size_t>(settings.sample_rate) * 2 / block * block;
+  const size_t max_lag = 2 * processor.frame_samples();
+  std::vector<float> noise(n);
+  uint32_t state = 1;
+  for (auto& x : noise) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    x = static_cast<float>((state / 4294967296.0 - 0.5) * 0.1);
+  }
+  const size_t total = (n + processor.latency_samples() + max_lag + block) / block * block;
+  std::vector<float> out(total), zeros(block), scratch(block), in(block);
+  for (size_t at = 0; at < total; at += block) {
+    for (size_t i = 0; i < block; ++i) in[i] = at + i < n ? noise[at + i] : 0.0f;
+    const float* const mic[] = {in.data(), in.data()};
+    const float* const ref[] = {zeros.data(), zeros.data()};
+    float* const dest[] = {out.data() + at, scratch.data()};
+    processor.process(mic, ref, dest);
+  }
+  // Correlate over the second half, after the start-up.
+  int best = 0;
+  double best_value = -1e300;
+  for (size_t lag = 0; lag <= max_lag; ++lag) {
+    double c = 0.0;
+    for (size_t t = n / 2; t < n; ++t) c += double(noise[t]) * out[t + processor.latency_samples() + lag];
+    if (c > best_value) {
+      best_value = c;
+      best = static_cast<int>(lag);
+    }
+  }
+  return best;
 }
 
 AecProcessor::AecProcessor(const AecSettings& settings)

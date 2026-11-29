@@ -9,6 +9,10 @@
 namespace harness {
 namespace {
 
+using vmec::hann;
+using vmec::power_spectrum;
+using vmec::resample;
+
 constexpr int kRate = 10000;
 constexpr size_t kFrame = 256;
 constexpr size_t kHop = kFrame / 2;

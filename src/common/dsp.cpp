@@ -4,7 +4,7 @@
 #include <cmath>
 #include <numeric>
 
-namespace harness {
+namespace vmec {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -168,4 +168,4 @@ double energy(const float* x, size_t count) {
 
 double to_db(double power) { return power > 1e-20 ? 10.0 * std::log10(power) : -200.0; }
 
-}  // namespace harness
+}  // namespace vmec

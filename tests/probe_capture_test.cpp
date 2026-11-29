@@ -8,7 +8,9 @@
 // - pairing: after a second STARTING, a leading OUT with no IN gets a cycle of its own, so the
 //   following IN/OUT pairs stay aligned in a second file pair;
 // - sidecar: drop, zero-fill and order fields, and the pause before the late cycles as a
-//   discontinuity.
+//   discontinuity;
+// - block hook: its output replaces strip 1 and is recorded as an out file aligned with mic, and
+//   its state changes and markers are listed in the sidecar at their positions.
 
 #include "capture_writer.h"
 #include "probe.h"
@@ -62,7 +64,35 @@ void expect(bool condition, const char* what) {
   g_ok = g_ok && condition;
 }
 
-void run_buffer(probe::Probe& probe, long command, FakeBuffers& fake, int cycle) {
+// Negates strip 1 in the input insert. Reports Processed, then Bypass from kHookBypassCycle on,
+// and places a marker at kHookMarkerCycle.
+constexpr int kHookCycles = 20;
+constexpr int kHookBypassCycle = 12;
+constexpr int kHookMarkerCycle = 5;
+constexpr int32_t kHookOutputDelay = 7;
+
+class NegatingHook : public probe::BlockHook {
+ public:
+  void on_starting(int32_t, int32_t frames) override { starting_frames = frames; }
+  probe::HookState on_in(const probe::BlockView& block) override {
+    for (int c = 0; c < 2; ++c)
+      for (int n = 0; n < block.frames; ++n) block.write[c][n] = -block.read[c][n];
+    probe::HookState state;
+    state.mode = in_calls >= kHookBypassCycle ? probe::HookMode::Bypass : probe::HookMode::Processed;
+    state.stream_delay_ms = 48;
+    state.output_delay_samples = kHookOutputDelay;
+    state.markers = in_calls >= kHookMarkerCycle ? 1 : 0;
+    ++in_calls;
+    return state;
+  }
+  void on_out(const probe::BlockView&) override { ++out_calls; }
+
+  int in_calls = 0, out_calls = 0;
+  int32_t starting_frames = 0;
+};
+
+void run_buffer(probe::Probe& probe, long command, FakeBuffers& fake, int cycle,
+                bool negated_strip = false) {
   const bool in = command == VBVMR_CBCOMMAND_BUFFER_IN;
   const int channels = static_cast<int>(fake.read.size());
   VBVMR_T_AUDIOBUFFER buffer{};
@@ -81,10 +111,13 @@ void run_buffer(probe::Probe& probe, long command, FakeBuffers& fake, int cycle)
   const bool silenced = in && probe.silence_strip1.load();
   for (int c = 0; c < channels; ++c) {
     const float* out = buffer.audiobuffer_w[c];
+    const bool negated = in && negated_strip && c < 2;
     for (int n = 0; n < kFrames; ++n) {
-      const float expected = silenced && c < 2 ? 0.0f : value(in, c, cycle, n) + c * 1e-3f;
+      const float input = value(in, c, cycle, n) + c * 1e-3f;
+      const float expected = silenced && c < 2 ? 0.0f : negated ? -input : input;
       if (out[n] != expected) {
-        expect(false, silenced ? "silenced strip 1 output" : "pass-through output");
+        expect(false, silenced ? "silenced strip 1 output"
+                               : negated ? "hook output" : "pass-through output");
         return;
       }
     }
@@ -202,6 +235,42 @@ int main() {
                  "\"complete_cycles\": " + std::to_string(kSecondCycles - 1),
                  "{\"stream\": \"mic\", \"position\": 0, \"samples\": 512, \"reason\": \"missing "
                  "block\"}"});
+
+  // A block hook: its output replaces strip 1 and is recorded as the out file, aligned with mic;
+  // its state changes and markers land in the sidecar at their block's position.
+  {
+    NegatingHook hook;
+    probe::Probe hooked(true, {0, 1}, {0, 1}, &hook);
+    probe::CaptureInfo hooked_info;
+    hooked_info.out_dir = out_dir;
+    hooked_info.base_name = "hooked";
+    probe::CaptureWriter hooked_writer(hooked, hooked_info);
+    hooked_writer.start();
+    probe::Probe::callback(&hooked, VBVMR_CBCOMMAND_STARTING, &audio_info, 0);
+    for (int cycle = 0; cycle < kHookCycles; ++cycle) {
+      run_buffer(hooked, VBVMR_CBCOMMAND_BUFFER_IN, in, cycle, true);
+      run_buffer(hooked, VBVMR_CBCOMMAND_BUFFER_OUT, out, cycle);
+    }
+    hooked_writer.stop();
+    expect(!hooked_writer.failed(), "hooked writer failed");
+    expect(hook.starting_frames == kFrames && hook.in_calls == kHookCycles &&
+               hook.out_calls == kHookCycles,
+           "hook calls");
+
+    check_pair(out_dir / "hooked", kHookCycles, [](int) { return std::pair{true, true}; });
+    const auto mic = read_wav(out_dir / "hooked_mic.wav");
+    const auto processed = read_wav(out_dir / "hooked_out.wav");
+    expect(processed.size() == mic.size(), "out file length");
+    for (size_t k = 0; k < mic.size() && k < processed.size() && g_ok; ++k)
+      expect(processed[k] == -mic[k], "out sample");
+    check_sidecar(out_dir / "hooked.json",
+                  {"\"out\": \"hooked_out.wav\"", "\"zero_fill_samples\": {\"mic\": 0, \"ref\": 0, \"out\": 0}",
+                   "\"output_delay_samples\": " + std::to_string(kHookOutputDelay) + ",",
+                   "{\"position\": 0, \"mode\": \"processed\", \"stream_delay_ms\": 48",
+                   "{\"position\": " + std::to_string(kHookBypassCycle * kFrames) +
+                       ", \"mode\": \"bypass\"",
+                   "\"markers\": [" + std::to_string(kHookMarkerCycle * kFrames) + "]"});
+  }
 
   if (!g_ok) return 1;
   std::filesystem::remove_all(out_dir);

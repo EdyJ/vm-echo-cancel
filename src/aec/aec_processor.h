@@ -41,12 +41,18 @@ struct AecSettings {
       Aec3Factory::default_multichannel_config();
 };
 
-// The M2 tuning on the reference machine (C270 on strip 1, X4 on A1): AEC3 aligned to a fixed
-// 48 ms echo delay instead of its own estimate, a 20-block (80 ms) adaptive filter, a more
-// transparent suppressor in double-talk, and no reset after a pause. `stream_delay_ms` must sit a
-// few ms below the shortest echo delay of the setup (here 50 ms with the live reference delay), and
-// the filter must reach past the longest one plus the room's echo tail.
+// The M2 tuning on the reference machine (C270 on strip 1, X4 on A1), with M3's delay margin: AEC3
+// aligned to a fixed 44 ms echo delay instead of its own estimate, a 21-block (84 ms) adaptive
+// filter, a more transparent suppressor in double-talk, and no reset after a pause. AEC3 applies
+// `stream_delay_ms` in whole 4 ms blocks, rounding down. It must sit below the shortest echo delay
+// of the setup (here 48.6 ms with the live reference delay, one block of margin), and the filter
+// must reach past the longest one plus the room's echo tail (128 ms here).
 AecSettings recommended_aec_settings();
+
+// The delay APM adds on top of AecProcessor::latency_samples() (AEC3's block framing and band
+// splitting), in samples: the lag that best aligns the output with the input for white noise at
+// the mic and a silent reference. Builds and runs a processor with `settings`; not real-time safe.
+int measure_engine_delay(const AecSettings& settings);
 
 // Published by the audio thread every `stats_interval_frames` frames and after each reset. The
 // AEC3 metrics are NaN (delay -1) until AEC3 reports them.

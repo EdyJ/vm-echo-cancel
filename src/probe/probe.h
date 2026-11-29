@@ -9,13 +9,53 @@
 
 namespace probe {
 
-enum class Stream : uint8_t { In = 0, Out = 1 };
+// In and Out: the read buffers of the input and output inserts. Processed: the input insert's
+// write buffers after the block hook, recorded only when there is one.
+enum class Stream : uint8_t { In = 0, Out = 1, Processed = 2 };
 
+constexpr int kStreams = 3;
 constexpr int kCaptureChannels = 2;
 constexpr int32_t kMaxBlockFrames = 4096;
+constexpr size_t kDefaultAudioSlots = 1024;
 
-// One callback buffer of a captured stream: two selected channels of the input insert (In) or the
-// output insert (Out).
+// What the block hook did with an input insert block.
+enum class HookMode : uint8_t { PassThrough = 0, Processed = 1, Bypass = 2, Watchdog = 3 };
+
+struct HookState {
+  HookMode mode = HookMode::PassThrough;
+  int32_t stream_delay_ms = -1;
+  int32_t output_delay_samples = 0;  // the hook's output against its input
+  uint32_t markers = 0;              // running count of markers placed so far
+};
+
+// One callback buffer as the block hook sees it: VBVMR_T_AUDIOBUFFER's fields, after the
+// pass-through copy.
+struct BlockView {
+  int64_t entry_qpc;  // QueryPerformanceCounter at callback entry
+  int32_t sample_rate;
+  int32_t frames;
+  int32_t inputs;
+  int32_t outputs;
+  float* const* read;
+  float* const* write;
+};
+
+// Processing inside the callback, on VoiceMeeter's callback thread: implementations must not
+// allocate, lock or wait.
+class BlockHook {
+ public:
+  virtual void on_starting(int32_t sample_rate, int32_t frames) = 0;
+  // Input insert: may overwrite any write channel the buffer has.
+  virtual HookState on_in(const BlockView& block) = 0;
+  // Output insert: reads only.
+  virtual void on_out(const BlockView& block) = 0;
+
+ protected:
+  ~BlockHook() = default;
+};
+
+// One callback buffer of a captured stream: two selected channels of the input insert (In, and
+// Processed from its write buffers) or the output insert (Out).
 struct AudioBlock {
   uint32_t segment;   // increments at each STARTING
   Stream stream;
@@ -27,6 +67,7 @@ struct AudioBlock {
   int32_t nnn;
   uint32_t ring_drops;  // blocks of this segment dropped before this one because the ring was full
   uint32_t oversize;    // blocks of this segment skipped before this one for exceeding kMaxBlockFrames
+  HookState hook;       // Processed only
   float samples[kCaptureChannels][kMaxBlockFrames];
 };
 
@@ -37,6 +78,7 @@ struct Event {
   uint32_t segment;
   uint64_t cycle;
   int64_t qpc;
+  int64_t duration;  // QPC ticks from callback entry to this event, the block hook included
   uint32_t thread_id;
   int32_t sample_rate;
   int32_t frames;
@@ -47,20 +89,24 @@ struct Event {
 };
 
 // State shared between the VoiceMeeter callback and the probe's threads. The callback passes every
-// channel through unchanged (except strip 1 while `silence_strip1` is set), tags each buffer with
-// the segment and cycle, and pushes events and, when recording, audio blocks. It never allocates,
-// locks or waits: a full ring drops the item and counts it.
+// channel through unchanged (except strip 1 while `silence_strip1` is set), runs the block hook if
+// there is one, tags each buffer with the segment and cycle, and pushes events and, when
+// recording, audio blocks. It never allocates, locks or waits: a full ring drops the item and
+// counts it.
 class Probe {
  public:
   using Channels = std::array<int, kCaptureChannels>;
   // `in_channels` and `out_channels` select the input and output insert channels recorded as mic
-  // and ref; a channel the buffer lacks is recorded as zeros.
-  Probe(bool record, Channels in_channels, Channels out_channels);
+  // and ref (and the input insert's write channels recorded as Processed); a channel the buffer
+  // lacks is recorded as zeros.
+  Probe(bool record, Channels in_channels, Channels out_channels, BlockHook* hook = nullptr,
+        size_t audio_slots = kDefaultAudioSlots);
 
   static long __stdcall callback(void* user, long command, void* data, long nnn);
 
   vmec::SpscRing<Event>& events() { return events_; }
   vmec::SpscRing<AudioBlock>* audio() { return audio_.get(); }
+  bool has_hook() const { return hook_ != nullptr; }
 
   std::atomic<bool> silence_strip1{false};
   std::atomic<uint64_t> event_drops{0};
@@ -69,11 +115,14 @@ class Probe {
 
  private:
   void on_buffer(long command, void* data, long nnn, int64_t qpc);
+  void capture(Stream stream, float* const* planes, int available, const BlockView& view,
+               long nnn, uint64_t position, const HookState& hook);
   void push_event(const Event& event);
 
   vmec::SpscRing<Event> events_;
   std::unique_ptr<vmec::SpscRing<AudioBlock>> audio_;
-  const Channels capture_[2];  // indexed by Stream
+  const Channels capture_[2];  // indexed by Stream In and Out
+  BlockHook* const hook_;
 
   // Callback thread only.
   uint32_t segment_ = 0;
