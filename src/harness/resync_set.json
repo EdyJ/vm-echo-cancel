@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "convergence_seconds": 5.0,
+  "recordings": [
+    {"name": "nearend", "base": "m3/20261128-194927_nearend", "kind": "near-end"},
+    {"name": "hour", "base": "m3/20261128-201220_hour", "kind": "far-end"},
+    {"name": "call", "base": "m4/20261130-112623_call-1", "kind": "far-end"},
+    {"name": "m4-checks", "base": "m4/20261130-133839_m4-checks", "kind": "far-end"}
+  ]
+}

@@ -1,6 +1,7 @@
 #include "analysis.h"
 
 #include "dsp.h"
+#include "resync_detector.h"
 #include "stoi.h"
 
 #include <share.h>
@@ -446,6 +447,129 @@ void write_timeseries(const std::filesystem::path& path, const Clip& clip, const
   std::fclose(f);
 }
 
+constexpr double kResyncWindowSeconds = 60.0;
+constexpr double kResyncRestSeconds = 120.0;
+constexpr double kLowErleDb = 10.0;
+
+struct ErleWindows {
+  std::vector<double> erle;
+  double median() const { return percentile(erle, 0.5); }
+  double p10() const { return percentile(erle, 0.1); }
+  double low_fraction() const {
+    if (erle.empty()) return kNaN;
+    return static_cast<double>(std::count_if(erle.begin(), erle.end(),
+                                             [](double e) { return e < kLowErleDb; })) /
+           erle.size();
+  }
+};
+
+// Echo reduction in 1 s windows with the far end active (at least half of their frames), in the
+// 60 s after a resync and up to the next one.
+ErleWindows after_resync(const Frames& fr, const std::vector<char>& use, double time, double next) {
+  ErleWindows w;
+  const size_t last = std::min(fr.frame_at(std::min(next, time + kResyncWindowSeconds)), fr.count);
+  for (size_t f = fr.frame_at(time); f + 100 <= last; f += 100) {
+    const double e = window_erle(fr, f, f + 100, use);
+    if (!std::isnan(e)) w.erle.push_back(e);
+  }
+  return w;
+}
+
+std::vector<char> far_use(const Frames& fr) {
+  std::vector<char> use(fr.count);
+  for (size_t f = 0; f < fr.count; ++f) use[f] = fr.far_active[f] && !fr.near_present[f];
+  return use;
+}
+
+std::vector<double> resync_times(const std::vector<ZeroRun>& runs) {
+  std::vector<double> times;
+  for (const ZeroRun& r : runs)
+    if (r.resync) times.push_back(r.time);
+  return times;
+}
+
+// The 60 s after each resync, and the 1 s windows more than 120 s after the latest one.
+Values resync_metrics(const Frames& fr, const std::vector<ZeroRun>& runs, double convergence) {
+  const std::vector<double> times = resync_times(runs);
+  if (times.empty()) return {};
+  const std::vector<char> use = far_use(fr);
+  ErleWindows after, rest;
+  for (size_t i = 0; i < times.size(); ++i) {
+    const double next = i + 1 < times.size() ? times[i + 1] : fr.time(fr.count);
+    const ErleWindows w = after_resync(fr, use, times[i], next);
+    after.erle.insert(after.erle.end(), w.erle.begin(), w.erle.end());
+  }
+  for (size_t f = fr.frame_at(convergence); f + 100 <= fr.count; f += 100) {
+    const double t = fr.time(f);
+    const bool near_resync = std::any_of(times.begin(), times.end(), [&](double r) {
+      return r < t + 1.0 && t < r + kResyncRestSeconds;
+    });
+    if (near_resync) continue;
+    const double e = window_erle(fr, f, f + 100, use);
+    if (!std::isnan(e)) rest.erle.push_back(e);
+  }
+  return {{"resyncs", static_cast<double>(times.size())},
+          {"windows_60s", static_cast<double>(after.erle.size())},
+          {"erle_60s_median_db", after.median()},
+          {"erle_60s_p10_db", after.p10()},
+          {"erle_60s_below_10db_fraction", after.low_fraction()},
+          {"rest_windows", static_cast<double>(rest.erle.size())},
+          {"rest_erle_median_db", rest.median()},
+          {"rest_erle_p10_db", rest.p10()},
+          {"rest_erle_below_10db_fraction", rest.low_fraction()}};
+}
+
+double power_dbfs(float power_16bit) { return to_db(power_16bit / (32768.0 * 32768.0)); }
+
+// One row per zero run: the detector's verdict, the echo reduction after it, and the AEC3
+// operations scheduled for it.
+void write_resyncs(const std::filesystem::path& path, const Clip& clip, const Frames& fr,
+                   const std::vector<ZeroRun>& runs, const Processed& processed) {
+  FILE* f = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
+  if (!f) return;
+  std::fprintf(f,
+               "t,blocks,zeros_before,zeros_after,resync,windows_60s,erle_60s_median_db,"
+               "erle_60s_below_10db_fraction,run_block,end_block,snapshot_block,snapshot_prev_dbfs,"
+               "snapshot_next_dbfs,shift_kind,shift_block,shift_blocks,shift_prev_dbfs,"
+               "shift_next_dbfs\n");
+  const std::vector<char> use = far_use(fr);
+  const std::vector<double> times = resync_times(runs);
+  using Op = vmec::Aec3Factory::EchoPathOperation;
+  for (const ZeroRun& r : runs) {
+    const uint64_t run_block = static_cast<uint64_t>(std::llround(r.time * clip.sample_rate)) / kBlock;
+    const uint64_t end_block = run_block + r.blocks;
+    ErleWindows w;
+    if (r.resync) {
+      const auto next = std::upper_bound(times.begin(), times.end(), r.time);
+      w = after_resync(fr, use, r.time, next == times.end() ? clip.seconds() : *next);
+    }
+    const Op* snapshot = nullptr;
+    const Op* shift = nullptr;
+    for (const Op& op : processed.operations) {
+      if (op.kind == Op::Kind::kSnapshot && op.scheduled_block == run_block) snapshot = &op;
+      if (op.kind != Op::Kind::kSnapshot && op.scheduled_block == end_block) shift = &op;
+    }
+    std::fprintf(f, "%.3f,%d,%d,%d,%d,%zu,%.2f,%.3f,%llu,%llu,", r.time, r.blocks, r.zeros_before,
+                 r.zeros_after, r.resync ? 1 : 0, w.erle.size(), w.median(), w.low_fraction(),
+                 static_cast<unsigned long long>(run_block),
+                 static_cast<unsigned long long>(end_block));
+    if (snapshot)
+      std::fprintf(f, "%llu,%.1f,%.1f,", static_cast<unsigned long long>(snapshot->applied_block),
+                   power_dbfs(snapshot->previous_block_power),
+                   power_dbfs(snapshot->next_block_power));
+    else
+      std::fprintf(f, ",,,");
+    if (shift)
+      std::fprintf(f, "%s,%llu,%d,%.1f,%.1f\n",
+                   shift->kind == Op::Kind::kRestoreAndShift ? "restore+shift" : "shift",
+                   static_cast<unsigned long long>(shift->applied_block), shift->num_blocks,
+                   power_dbfs(shift->previous_block_power), power_dbfs(shift->next_block_power));
+    else
+      std::fprintf(f, ",,,,\n");
+  }
+  std::fclose(f);
+}
+
 }  // namespace
 
 Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
@@ -489,6 +613,13 @@ Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
     float* const out_planes[] = {raw.data() + at, out_r.data()};
     processor.process(mic_planes, ref_planes, out_planes);
     processor.service();
+    if (settings.absorb_resyncs) {
+      vmec::Aec3Factory::EchoPathOperation latest[16];
+      const size_t applied = processor.echo_path_operations(latest, 16);
+      const size_t copied = std::min<size_t>(applied, 16);
+      const size_t fresh = std::min(applied - result.operations.size(), copied);
+      result.operations.insert(result.operations.end(), latest + copied - fresh, latest + copied);
+    }
   }
   const double elapsed =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
@@ -500,8 +631,41 @@ Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
   const vmec::AecStats stats = processor.stats();
   result.resets = stats.resets;
   result.apm_errors = stats.apm_errors;
+  result.resyncs = stats.resyncs;
   result.seconds_per_audio_second = elapsed / (static_cast<double>(n) / clip.sample_rate);
   return result;
+}
+
+std::vector<ZeroRun> zero_runs(const Clip& clip, int min_blocks, int max_blocks) {
+  std::vector<ZeroRun> runs;
+  vmec::ResyncDetector detector(min_blocks, max_blocks);
+  const size_t blocks = clip.mic.size() / kBlock;
+  int trailing = -1;  // exact zeros ending the last block with signal
+  size_t run_start = 0, run_length = 0;
+  for (size_t b = 0; b < blocks; ++b) {
+    const float* x = clip.mic.data() + b * kBlock;
+    const float* const planes[] = {x};
+    const vmec::ResyncDetector::Event event = detector.process(planes, 1, kBlock);
+    int leading = 0;
+    while (leading < kBlock && x[leading] == 0.0f) ++leading;
+    if (leading == kBlock) {
+      if (run_length++ == 0) run_start = b;
+      continue;
+    }
+    if (run_length > 0) {
+      runs.push_back({static_cast<double>(run_start * kBlock) / clip.sample_rate,
+                      static_cast<int>(run_length), run_start == 0 ? -1 : trailing, leading,
+                      event == vmec::ResyncDetector::Event::kResync});
+      run_length = 0;
+    }
+    int t = 0;
+    while (t < kBlock && x[kBlock - 1 - t] == 0.0f) ++t;
+    trailing = t;
+  }
+  if (run_length > 0)
+    runs.push_back({static_cast<double>(run_start * kBlock) / clip.sample_rate,
+                    static_cast<int>(run_length), run_start == 0 ? -1 : trailing, -1, false});
+  return runs;
 }
 
 double ClipMetrics::get(const std::string& section, const std::string& key) const {
@@ -532,9 +696,18 @@ ClipMetrics analyze(const Clip& clip, const Processed& processed, double converg
   } else if (clip.kind == "double-talk") {
     m.sections.emplace_back("talk", talk_metrics(fr));
   }
+  const vmec::AecSettings defaults;
+  const std::vector<ZeroRun> runs =
+      zero_runs(clip, defaults.resync_min_blocks, defaults.resync_max_blocks);
+  Values resync = resync_metrics(fr, runs, convergence_seconds);
+  if (!resync.empty()) m.sections.emplace_back("resync", std::move(resync));
   for (size_t i = 0; i < clip.events.size(); ++i)
     m.events.push_back({clip.events[i], event_metrics(fr, clip, i, convergence_seconds)});
-  if (!timeseries_csv.empty()) write_timeseries(timeseries_csv, clip, fr, processed);
+  if (!timeseries_csv.empty()) {
+    write_timeseries(timeseries_csv, clip, fr, processed);
+    if (!runs.empty())
+      write_resyncs(timeseries_csv.parent_path() / "resyncs.csv", clip, fr, runs, processed);
+  }
   return m;
 }
 

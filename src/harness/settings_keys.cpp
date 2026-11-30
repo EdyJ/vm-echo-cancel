@@ -139,7 +139,12 @@ std::vector<Field> settings_fields(vmec::AecSettings& s) {
           {"ref_channels", &s.ref_channels},
           {"high_pass", &s.high_pass},
           {"reset_after_pause", &s.reset_after_pause},
-          {"stream_delay_ms", &s.stream_delay_ms}};
+          {"stream_delay_ms", &s.stream_delay_ms},
+          {"absorb_resyncs", &s.absorb_resyncs},
+          {"resync_min_blocks", &s.resync_min_blocks},
+          {"resync_max_blocks", &s.resync_max_blocks},
+          {"resync_shift_analysis", &s.resync_shift_analysis},
+          {"resync_snapshot", &s.resync_snapshot}};
 }
 
 std::string format(const FieldPtr& ptr) {

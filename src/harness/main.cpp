@@ -22,7 +22,7 @@ void usage() {
   std::printf(
       "usage: aec_harness [--captures DIR] [--manifest FILE] [--out DIR] [--clips A,B,...]\n"
       "                   [--preset NAME] [--set KEY=VALUE]... [--live] [--no-audio] [--list]\n"
-      "                   [--keys]\n"
+      "                   [--keys] [--zero-runs]\n"
       "\n"
       "  --captures DIR   recordings and sidecars (default: captures)\n"
       "  --manifest FILE  recording set (default: src/harness/recording_set.json)\n"
@@ -36,7 +36,9 @@ void usage() {
       "  --live           measure vm_aec's recorded output instead of processing the clips\n"
       "  --no-audio       metrics only, no WAV files\n"
       "  --list           list the clips and exit\n"
-      "  --keys           list the settings with their values and exit\n");
+      "  --keys           list the settings with their values and exit\n"
+      "  --zero-runs      list the runs of zero blocks in each clip's mic, and which of them are\n"
+      "                   resyncs with the settings' bounds, and exit\n");
 }
 
 std::vector<std::string> split(const std::string& s, char sep) {
@@ -82,6 +84,7 @@ std::string metrics_json(const harness::Clip& clip, const harness::Processed& p,
                     ",\n  \"engine_delay_samples\": " + std::to_string(p.engine_delay_samples) +
                     ",\n  \"resets\": " + std::to_string(p.resets) +
                     ",\n  \"apm_errors\": " + std::to_string(p.apm_errors) +
+                    ",\n  \"resyncs_absorbed\": " + std::to_string(p.resyncs) +
                     ",\n  \"processing_realtime_factor\": " + number(p.seconds_per_audio_second, 4) +
                     ",\n  \"sections\": {";
   for (size_t i = 0; i < m.sections.size(); ++i)
@@ -134,7 +137,7 @@ int main(int argc, char** argv) {
   fs::path captures = "captures", manifest = "src/harness/recording_set.json", out_dir;
   std::string preset = "recommended";
   std::vector<std::string> sets, only;
-  bool audio = true, list = false, keys = false, live = false;
+  bool audio = true, list = false, keys = false, live = false, runs = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -154,6 +157,7 @@ int main(int argc, char** argv) {
     else if (a == "--no-audio") audio = false;
     else if (a == "--list") list = true;
     else if (a == "--keys") keys = true;
+    else if (a == "--zero-runs") runs = true;
     else {
       usage();
       return a == "--help" || a == "-h" ? 0 : 2;
@@ -186,6 +190,20 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (only.empty()) only = set.names();
+  if (runs) {
+    for (const auto& name : only) {
+      harness::Clip clip;
+      if (!set.build(name, clip, error)) {
+        std::printf("%s: %s\n", name.c_str(), error.c_str());
+        return 1;
+      }
+      for (const auto& r :
+           harness::zero_runs(clip, settings.resync_min_blocks, settings.resync_max_blocks))
+        std::printf("%-16s %9.3f s  %4d blocks  zeros before %3d after %3d  %s\n", name.c_str(),
+                    r.time, r.blocks, r.zeros_before, r.zeros_after, r.resync ? "resync" : "-");
+    }
+    return 0;
+  }
   if (out_dir.empty()) out_dir = live ? fs::path("build") / "m3" / "live" : fs::path("build") / "m2" / preset;
   fs::create_directories(out_dir);
 
@@ -203,7 +221,7 @@ int main(int argc, char** argv) {
     for (const auto& line : changes) s << line << "\n";
   }
 
-  std::string far_rows, near_rows, event_rows, all_json = "[\n";
+  std::string far_rows, near_rows, event_rows, resync_rows, all_json = "[\n";
   bool first_json = true;
   int failures = 0;
   for (const auto& name : only) {
@@ -248,7 +266,29 @@ int main(int argc, char** argv) {
     if (clip.kind == "near-end")
       std::printf("  near gain %s dB  STOI %s", cell(m.get("near", "near_gain_db")).c_str(),
                   cell(m.get("near", "stoi_out_vs_mic"), 3).c_str());
+    if (!std::isnan(m.get("resync", "resyncs")))
+      std::printf("  resyncs %s (absorbed %llu): 60 s after %s (p10 %s, <10 dB %s%%), rest %s "
+                  "(p10 %s, <10 dB %s%%)",
+                  cell(m.get("resync", "resyncs"), 0).c_str(),
+                  static_cast<unsigned long long>(p.resyncs),
+                  cell(m.get("resync", "erle_60s_median_db")).c_str(),
+                  cell(m.get("resync", "erle_60s_p10_db")).c_str(),
+                  cell(100 * m.get("resync", "erle_60s_below_10db_fraction"), 0).c_str(),
+                  cell(m.get("resync", "rest_erle_median_db")).c_str(),
+                  cell(m.get("resync", "rest_erle_p10_db")).c_str(),
+                  cell(100 * m.get("resync", "rest_erle_below_10db_fraction"), 0).c_str());
     std::printf("\n");
+
+    if (!std::isnan(m.get("resync", "resyncs")))
+      resync_rows += "| " + name + " | " + cell(m.get("resync", "resyncs"), 0) + " | " +
+                     std::to_string(p.resyncs) + " | " + cell(m.get("resync", "windows_60s"), 0) +
+                     " | " + cell(m.get("resync", "erle_60s_median_db")) + " | " +
+                     cell(m.get("resync", "erle_60s_p10_db")) + " | " +
+                     cell(100 * m.get("resync", "erle_60s_below_10db_fraction"), 0) + " | " +
+                     cell(m.get("resync", "rest_windows"), 0) + " | " +
+                     cell(m.get("resync", "rest_erle_median_db")) + " | " +
+                     cell(m.get("resync", "rest_erle_p10_db")) + " | " +
+                     cell(100 * m.get("resync", "rest_erle_below_10db_fraction"), 0) + " |\n";
 
     if (m.get("far", "seconds") > 0)
       far_rows += "| " + name + " | " + cell(m.get("far", "seconds"), 0) + " | " +
@@ -309,6 +349,13 @@ int main(int argc, char** argv) {
         "dB | loud s |\n"
         "|---|---|---|---|---|---|---|---|\n"
      << event_rows;
+  md << "\n## Resyncs\n\n"
+        "Echo reduction in 1 s windows with the far end active: in the 60 s after each resync, "
+        "and more than 120 s after the latest one (rest).\n\n"
+        "| clip | resyncs | absorbed | windows | median dB | p10 | < 10 dB % | rest windows | "
+        "rest median | rest p10 | rest < 10 dB % |\n"
+        "|---|---|---|---|---|---|---|---|---|---|---|\n"
+     << resync_rows;
   std::printf("wrote %s\n", (out_dir / "summary.md").string().c_str());
   return failures ? 1 : 0;
 }
