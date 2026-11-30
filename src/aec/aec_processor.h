@@ -1,6 +1,7 @@
 #pragma once
 
 #include "aec3_factory.h"
+#include "resync_detector.h"
 #include "seqlock.h"
 
 #include "api/audio/echo_canceller3_config.h"
@@ -35,6 +36,16 @@ struct AecSettings {
   // frame (set_stream_delay_ms); -1: not reported. AEC3 aligns to it instead of estimating the delay
   // when aec3.delay.use_external_delay_estimator is set. See AecProcessor::set_stream_delay_ms().
   int stream_delay_ms = -1;
+  // Absorbs VoiceMeeter's mic resyncs (see ResyncDetector): when a run of resync_min_blocks to
+  // resync_max_blocks zero blocks ends, AEC3's echo path model is delayed by as many 4 ms blocks
+  // instead of re-adapting. Runs that are not whole 4 ms blocks are left alone.
+  bool absorb_resyncs = false;
+  int resync_min_blocks = 2;
+  int resync_max_blocks = 5;
+  // Experiment: AEC3's filter analysis moves with the filters; the filters return to their state
+  // before the run before they are shifted.
+  bool resync_shift_analysis = false;
+  bool resync_snapshot = false;
   webrtc::EchoCanceller3Config aec3;
   // Used instead of `aec3` when ref_channels is 2; unset: `aec3` in both cases.
   std::optional<webrtc::EchoCanceller3Config> aec3_multichannel =
@@ -60,6 +71,8 @@ struct AecStats {
   uint64_t frames = 0;  // 10 ms frames processed
   uint64_t resets = 0;  // resets applied
   uint64_t apm_errors = 0;
+  uint64_t resyncs = 0;          // mic resyncs absorbed (AecSettings::absorb_resyncs)
+  int32_t last_resync_blocks = 0;  // 4 ms blocks the latest one delayed the echo by
   double erl_db = std::numeric_limits<double>::quiet_NaN();
   double erle_db = std::numeric_limits<double>::quiet_NaN();
   double divergent_filter_fraction = std::numeric_limits<double>::quiet_NaN();
@@ -129,10 +142,15 @@ class AecProcessor {
   // Set before processing starts; nullptr disables.
   void set_frame_tap(AecFrameTap* tap) { tap_ = tap; }
 
+  // Audio thread. Experiment instrumentation, see Aec3Factory::echo_path_operations(); block
+  // numbers count from the active engine's first frame.
+  size_t echo_path_operations(Aec3Factory::EchoPathOperation* out, size_t max) const;
+
  private:
   struct Engine;
 
   static Engine* make_engine(const AecSettings& settings);
+  void detect_resync(const float* const* mic);
   void process_frame();
   // Runs one frame through AEC3; returns whether linear_ holds its linear output.
   bool run_engine(Engine& engine);
@@ -142,6 +160,10 @@ class AecProcessor {
   const AecSettings settings_;
   const int frame_samples_;
   const int latency_samples_;
+  const int aec3_block_samples_;  // AEC3's 4 ms block
+
+  ResyncDetector resync_detector_;
+  uint64_t engine_frames_ = 0;  // frames the active engine has processed
 
   Engine* active_ = nullptr;                // audio thread
   std::atomic<Engine*> standby_{nullptr};   // worker stores, audio thread takes

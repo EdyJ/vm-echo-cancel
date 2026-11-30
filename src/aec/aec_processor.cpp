@@ -11,6 +11,7 @@ namespace vmec {
 
 struct AecProcessor::Engine {
   rtc::scoped_refptr<webrtc::AudioProcessing> apm;
+  Aec3Factory* factory;  // owned by `apm`
   webrtc::StreamConfig mic_config;
   webrtc::StreamConfig ref_config;
 };
@@ -28,9 +29,9 @@ AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings) {
   }
 
   auto engine = std::make_unique<Engine>();
-  engine->apm = webrtc::AudioProcessingBuilder()
-                    .SetEchoControlFactory(std::make_unique<Aec3Factory>(aec3, multichannel))
-                    .Create();
+  auto factory = std::make_unique<Aec3Factory>(aec3, multichannel);
+  engine->factory = factory.get();
+  engine->apm = webrtc::AudioProcessingBuilder().SetEchoControlFactory(std::move(factory)).Create();
   webrtc::AudioProcessing::Config config;
   config.echo_canceller.enabled = true;
   config.echo_canceller.mobile_mode = false;
@@ -107,6 +108,8 @@ AecProcessor::AecProcessor(const AecSettings& settings)
     : settings_(settings),
       frame_samples_(settings.sample_rate / 100),
       latency_samples_(frame_samples_ - std::gcd(frame_samples_, settings.block_samples)),
+      aec3_block_samples_(settings.sample_rate / 250),
+      resync_detector_(settings.resync_min_blocks, settings.resync_max_blocks),
       stream_delay_ms_(settings.stream_delay_ms) {
   active_ = make_engine(settings_);
   standby_.store(make_engine(settings_), std::memory_order_release);
@@ -129,6 +132,7 @@ AecProcessor::~AecProcessor() {
 
 void AecProcessor::process(const float* const* mic, const float* const* ref, float* const* out) {
   const int block = settings_.block_samples;
+  if (settings_.absorb_resyncs && settings_.enabled) detect_resync(mic);
   for (int done = 0; done < block;) {
     const int n = std::min(block - done, frame_samples_ - in_fill_);
     for (int i = 0; i < n; ++i) {
@@ -152,11 +156,42 @@ void AecProcessor::process(const float* const* mic, const float* const* ref, flo
   for (int i = 0; i < block; ++i) out[1][i] = out[0][i];
 }
 
+// AEC3 cuts the active engine's input into 4 ms blocks from its first frame on. The snapshot goes
+// before the block holding the run's first zero, and the shift before the first block after the
+// run, so that every block between them is processed against the zeros.
+void AecProcessor::detect_resync(const float* const* mic) {
+  const ResyncDetector::Event event =
+      resync_detector_.process(mic, kChannels, settings_.block_samples);
+  if (event == ResyncDetector::Event::kNone || event == ResyncDetector::Event::kRunRejected) return;
+  // This block's first sample, in the active engine's input.
+  const uint64_t position = engine_frames_ * frame_samples_ + in_fill_;
+  const uint64_t b = aec3_block_samples_;
+  if (event == ResyncDetector::Event::kRunStarted) {
+    if (settings_.resync_snapshot) active_->factory->schedule_filter_snapshot(position / b);
+    return;
+  }
+  const int samples = resync_detector_.run_blocks() * settings_.block_samples;
+  if (samples % b != 0) return;
+  const int blocks = static_cast<int>(samples / b);
+  if (active_->factory->schedule_echo_path_shift((position + b - 1) / b, blocks,
+                                                 settings_.resync_snapshot,
+                                                 settings_.resync_shift_analysis)) {
+    ++current_.resyncs;
+    current_.last_resync_blocks = blocks;
+    stats_.store(current_);
+  }
+}
+
+size_t AecProcessor::echo_path_operations(Aec3Factory::EchoPathOperation* out, size_t max) const {
+  return active_->factory->echo_path_operations(out, max);
+}
+
 void AecProcessor::process_frame() {
   apply_pending_reset();
   bool linear = false;
   if (settings_.enabled) {
     linear = run_engine(*active_);
+    ++engine_frames_;
   } else {
     std::copy(in_mic_.begin(), in_mic_.end(), frame_out_.begin());
   }
@@ -200,10 +235,15 @@ void AecProcessor::apply_pending_reset() {
   if (requests == reset_requests_seen_) return;
   // The retired slot must be free before an engine can go into it.
   if (retired_.load(std::memory_order_acquire) != nullptr) return;
+  // A fresh engine starts its 4 ms blocks on the block grid of the input, as resync absorption
+  // needs.
+  if (settings_.absorb_resyncs && current_.frames * frame_samples_ % aec3_block_samples_ != 0)
+    return;
   Engine* fresh = standby_.exchange(nullptr, std::memory_order_acq_rel);
   if (fresh == nullptr) return;
   retired_.store(active_, std::memory_order_release);
   active_ = fresh;
+  engine_frames_ = 0;
   reset_requests_seen_ = requests;
   ++current_.resets;
   current_.erl_db = current_.erle_db = current_.divergent_filter_fraction =
