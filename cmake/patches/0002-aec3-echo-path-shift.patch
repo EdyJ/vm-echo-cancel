@@ -1,0 +1,557 @@
+Lets the caller delay AEC3's echo path model by whole blocks when the capture
+signal is delayed by as many blocks (VoiceMeeter's mic resyncs), instead of
+re-adapting: Subtractor shifts the refined and coarse filters, AecState can
+move its filter analysis along, and a filter snapshot can undo the adaptation
+made in between. BlockProcessor schedules both on a capture block index and
+records the capture block power around each one.
+
+diff --git a/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.cc b/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.cc
+index ded0511..40610ad 100644
+--- a/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.cc
++++ b/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.cc
+@@ -747,4 +747,14 @@ void AdaptiveFirFilter::SetFilter(size_t num_partitions,
+   }
+ }
+ 
++void AdaptiveFirFilter::ShiftPartitions(size_t num_partitions) {
++  const size_t shift = std::min(num_partitions, current_size_partitions_);
++  for (size_t p = current_size_partitions_; p-- > shift;) {
++    for (size_t ch = 0; ch < num_render_channels_; ++ch) {
++      H_[p][ch] = H_[p - shift][ch];
++    }
++  }
++  ZeroFilter(0, shift, &H_);
++}
++
+ }  // namespace webrtc
+diff --git a/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.h b/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.h
+index 34c06f4..5cb4c69 100644
+--- a/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.h
++++ b/webrtc/modules/audio_processing/aec3/adaptive_fir_filter.h
+@@ -159,6 +159,11 @@ class AdaptiveFirFilter {
+   // Gets the filter coefficients.
+   const std::vector<std::vector<FftData>>& GetFilter() const { return H_; }
+ 
++  // Delays the filter by a number of whole partitions: the partitions move
++  // towards the tail, the first ones become zero and the last ones are
++  // dropped.
++  void ShiftPartitions(size_t num_partitions);
++
+  private:
+   // Adapts the filter and updates the filter size.
+   void AdaptAndUpdateSize(const RenderBuffer& render_buffer, const FftData& G);
+diff --git a/webrtc/modules/audio_processing/aec3/aec_state.cc b/webrtc/modules/audio_processing/aec3/aec_state.cc
+index e3e9795..35a91ba 100644
+--- a/webrtc/modules/audio_processing/aec3/aec_state.cc
++++ b/webrtc/modules/audio_processing/aec3/aec_state.cc
+@@ -169,6 +169,12 @@ void AecState::HandleEchoPathChange(
+   }
+ }
+ 
++void AecState::HandleFilterShift(size_t num_partitions) {
++  filter_analyzer_.ShiftFilters(num_partitions);
++  delay_state_.Shift(static_cast<int>(num_partitions));
++  reverb_model_estimator_.HandleFilterShift();
++}
++
+ void AecState::Update(
+     const std::optional<DelayEstimate>& external_delay,
+     rtc::ArrayView<const std::vector<std::array<float, kFftLengthBy2Plus1>>>
+@@ -388,6 +394,13 @@ void AecState::FilterDelay::Update(
+                                         filter_delays_blocks_.end());
+ }
+ 
++void AecState::FilterDelay::Shift(int num_blocks) {
++  for (int& delay : filter_delays_blocks_) {
++    delay += num_blocks;
++  }
++  min_filter_delay_ += num_blocks;
++}
++
+ AecState::FilteringQualityAnalyzer::FilteringQualityAnalyzer(
+     const EchoCanceller3Config& config,
+     size_t num_capture_channels)
+diff --git a/webrtc/modules/audio_processing/aec3/aec_state.h b/webrtc/modules/audio_processing/aec3/aec_state.h
+index e80b377..821a5b1 100644
+--- a/webrtc/modules/audio_processing/aec3/aec_state.h
++++ b/webrtc/modules/audio_processing/aec3/aec_state.h
+@@ -117,6 +117,10 @@ class AecState {
+   // Takes appropriate action at an echo path change.
+   void HandleEchoPathChange(const EchoPathVariability& echo_path_variability);
+ 
++  // Follows a filter delayed by whole partitions (Subtractor::ShiftFilters()):
++  // the filter analysis and the direct-path delay move with it.
++  void HandleFilterShift(size_t num_partitions);
++
+   // Returns the decay factor for the echo reverberation. The parameter `mild`
+   // indicates which exponential decay to return. The default one or a milder
+   // one that can be used during nearend regions.
+@@ -216,6 +220,9 @@ class AecState {
+         const std::optional<DelayEstimate>& external_delay,
+         size_t blocks_with_proper_filter_adaptation);
+ 
++    // Moves the direct-path delays by `num_blocks`.
++    void Shift(int num_blocks);
++
+    private:
+     const int delay_headroom_blocks_;
+     bool external_delay_reported_ = false;
+diff --git a/webrtc/modules/audio_processing/aec3/block_processor.cc b/webrtc/modules/audio_processing/aec3/block_processor.cc
+index ad3702e..cf1139c 100644
+--- a/webrtc/modules/audio_processing/aec3/block_processor.cc
++++ b/webrtc/modules/audio_processing/aec3/block_processor.cc
+@@ -11,6 +11,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <memory>
+ #include <optional>
+@@ -63,7 +64,41 @@ class BlockProcessorImpl final : public BlockProcessor {
+   void SetAudioBufferDelay(int delay_ms) override;
+   void SetCaptureOutputUsage(bool capture_output_used) override;
+ 
++  void ScheduleFilterSnapshot(size_t block) override {
++    snapshot_block_ = block;
++  }
++  void ScheduleEchoPathShift(size_t block,
++                             size_t num_blocks,
++                             bool restore_filters,
++                             bool shift_filter_analysis) override {
++    shift_ = {block, num_blocks, restore_filters, shift_filter_analysis};
++  }
++  size_t EchoPathOperations(EchoPathOperation* out,
++                            size_t max) const override;
++
+  private:
++  struct ScheduledShift {
++    size_t block;
++    size_t num_blocks;
++    bool restore_filters;
++    bool shift_filter_analysis;
++  };
++
++  // Applies the snapshot and the shift scheduled for the block about to be
++  // processed.
++  void ApplyScheduledOperations(const Block& capture_block);
++  void Record(EchoPathOperation::Kind kind,
++              size_t scheduled_block,
++              size_t num_blocks,
++              float next_block_power);
++
++  std::optional<size_t> snapshot_block_;
++  std::optional<ScheduledShift> shift_;
++  float previous_block_power_ = 0.f;
++  static constexpr size_t kMaxOperationRecords = 256;
++  EchoPathOperation operation_records_[kMaxOperationRecords] = {};
++  size_t num_operations_ = 0;
++
+   static std::atomic<int> instance_count_;
+   std::unique_ptr<ApmDataDumper> data_dumper_;
+   const EchoCanceller3Config config_;
+@@ -108,6 +143,7 @@ void BlockProcessorImpl::ProcessCapture(bool echo_path_gain_change,
+   RTC_DCHECK(capture_block);
+   RTC_DCHECK_EQ(NumBandsForRate(sample_rate_hz_), capture_block->NumBands());
+ 
++  ApplyScheduledOperations(*capture_block);
+   capture_call_counter_++;
+ 
+   data_dumper_->DumpRaw("aec3_processblock_call_order",
+@@ -235,6 +271,52 @@ void BlockProcessorImpl::SetCaptureOutputUsage(bool capture_output_used) {
+   echo_remover_->SetCaptureOutputUsage(capture_output_used);
+ }
+ 
++void BlockProcessorImpl::ApplyScheduledOperations(const Block& capture_block) {
++  rtc::ArrayView<const float, kBlockSize> x =
++      capture_block.View(/*band=*/0, /*channel=*/0);
++  float power = 0.f;
++  for (float sample : x) {
++    power += sample * sample;
++  }
++  power /= kBlockSize;
++
++  if (snapshot_block_ && *snapshot_block_ <= capture_call_counter_) {
++    echo_remover_->SnapshotFilters();
++    Record(EchoPathOperation::Kind::kSnapshot, *snapshot_block_, 0, power);
++    snapshot_block_.reset();
++  }
++  if (shift_ && shift_->block <= capture_call_counter_) {
++    const bool restored = echo_remover_->ShiftEchoPath(
++        shift_->num_blocks, shift_->restore_filters,
++        shift_->shift_filter_analysis);
++    Record(restored ? EchoPathOperation::Kind::kRestoreAndShift
++                    : EchoPathOperation::Kind::kShift,
++           shift_->block, shift_->num_blocks, power);
++    shift_.reset();
++  }
++  previous_block_power_ = power;
++}
++
++void BlockProcessorImpl::Record(EchoPathOperation::Kind kind,
++                                size_t scheduled_block,
++                                size_t num_blocks,
++                                float next_block_power) {
++  operation_records_[num_operations_ % kMaxOperationRecords] = {
++      kind,          scheduled_block,       capture_call_counter_,
++      num_blocks,    previous_block_power_, next_block_power};
++  ++num_operations_;
++}
++
++size_t BlockProcessorImpl::EchoPathOperations(EchoPathOperation* out,
++                                              size_t max) const {
++  const size_t available = std::min(num_operations_, kMaxOperationRecords);
++  const size_t n = std::min(max, available);
++  for (size_t i = 0; i < n; ++i) {
++    out[i] = operation_records_[(num_operations_ - n + i) % kMaxOperationRecords];
++  }
++  return num_operations_;
++}
++
+ }  // namespace
+ 
+ BlockProcessor* BlockProcessor::Create(const EchoCanceller3Config& config,
+diff --git a/webrtc/modules/audio_processing/aec3/block_processor.h b/webrtc/modules/audio_processing/aec3/block_processor.h
+index 01a83ae..124839f 100644
+--- a/webrtc/modules/audio_processing/aec3/block_processor.h
++++ b/webrtc/modules/audio_processing/aec3/block_processor.h
+@@ -74,6 +74,37 @@ class BlockProcessor {
+   // resulting output is anyway not used, for instance when the endpoint is
+   // muted.
+   virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
++
++  // Capture blocks are counted from 0 since creation. Copies the adaptive
++  // filters before capture block `block` is processed, or before the next one
++  // if it has passed; replaces a pending snapshot.
++  virtual void ScheduleFilterSnapshot(size_t block) {}
++
++  // Delays the echo path model by `num_blocks` whole blocks before capture
++  // block `block` is processed, or before the next one if it has passed; see
++  // EchoRemover::ShiftEchoPath(). Replaces a pending shift.
++  virtual void ScheduleEchoPathShift(size_t block,
++                                     size_t num_blocks,
++                                     bool restore_filters,
++                                     bool shift_filter_analysis) {}
++
++  // Experiment instrumentation: one record per snapshot or shift applied.
++  struct EchoPathOperation {
++    enum class Kind { kSnapshot, kShift, kRestoreAndShift };
++    Kind kind;
++    size_t scheduled_block;
++    size_t applied_block;
++    size_t num_blocks;
++    // Mean square of band 0, channel 0 of the capture blocks just before and
++    // just after the operation, in 16-bit sample units.
++    float previous_block_power;
++    float next_block_power;
++  };
++  // Copies up to `max` of the latest records into `out`; returns how many
++  // were applied in total.
++  virtual size_t EchoPathOperations(EchoPathOperation* out, size_t max) const {
++    return 0;
++  }
+ };
+ 
+ }  // namespace webrtc
+diff --git a/webrtc/modules/audio_processing/aec3/echo_canceller3.h b/webrtc/modules/audio_processing/aec3/echo_canceller3.h
+index b05b3d9..2d22849 100644
+--- a/webrtc/modules/audio_processing/aec3/echo_canceller3.h
++++ b/webrtc/modules/audio_processing/aec3/echo_canceller3.h
+@@ -135,6 +135,25 @@ class EchoCanceller3 : public EchoControl {
+     block_processor_->UpdateEchoLeakageStatus(leakage_detected);
+   }
+ 
++  // Capture thread. See BlockProcessor: capture blocks are counted from 0
++  // since this instance was created.
++  void ScheduleFilterSnapshot(size_t block) {
++    RTC_DCHECK_RUNS_SERIALIZED(&capture_race_checker_);
++    block_processor_->ScheduleFilterSnapshot(block);
++  }
++  void ScheduleEchoPathShift(size_t block,
++                             size_t num_blocks,
++                             bool restore_filters,
++                             bool shift_filter_analysis) {
++    RTC_DCHECK_RUNS_SERIALIZED(&capture_race_checker_);
++    block_processor_->ScheduleEchoPathShift(block, num_blocks, restore_filters,
++                                            shift_filter_analysis);
++  }
++  size_t EchoPathOperations(BlockProcessor::EchoPathOperation* out,
++                            size_t max) const {
++    return block_processor_->EchoPathOperations(out, max);
++  }
++
+   // Produces a default configuration for multichannel.
+   static EchoCanceller3Config CreateDefaultMultichannelConfig();
+ 
+diff --git a/webrtc/modules/audio_processing/aec3/echo_remover.cc b/webrtc/modules/audio_processing/aec3/echo_remover.cc
+index e5c1b4c..2eab68c 100644
+--- a/webrtc/modules/audio_processing/aec3/echo_remover.cc
++++ b/webrtc/modules/audio_processing/aec3/echo_remover.cc
+@@ -135,6 +135,19 @@ class EchoRemoverImpl final : public EchoRemover {
+     capture_output_used_ = capture_output_used;
+   }
+ 
++  void SnapshotFilters() override { subtractor_.SnapshotFilters(); }
++
++  bool ShiftEchoPath(size_t num_blocks,
++                     bool restore_filters,
++                     bool shift_filter_analysis) override {
++    const bool restored = restore_filters && subtractor_.RestoreFilters();
++    subtractor_.ShiftFilters(num_blocks);
++    if (shift_filter_analysis) {
++      aec_state_.HandleFilterShift(num_blocks);
++    }
++    return restored;
++  }
++
+  private:
+   // Selects which of the coarse and refined linear filter outputs that is most
+   // appropriate to pass to the suppressor and forms the linear filter output by
+diff --git a/webrtc/modules/audio_processing/aec3/echo_remover.h b/webrtc/modules/audio_processing/aec3/echo_remover.h
+index db3992c..6f88104 100644
+--- a/webrtc/modules/audio_processing/aec3/echo_remover.h
++++ b/webrtc/modules/audio_processing/aec3/echo_remover.h
+@@ -55,6 +55,19 @@ class EchoRemover {
+   // resulting output is anyway not used, for instance when the endpoint is
+   // muted.
+   virtual void SetCaptureOutputUsage(bool capture_output_used) = 0;
++
++  // Copies the adaptive filters, for ShiftEchoPath() with `restore_filters`.
++  virtual void SnapshotFilters() {}
++
++  // Delays the echo path model by `num_blocks` whole blocks, for a capture
++  // signal delayed by as many blocks. With `restore_filters`, the adaptive
++  // filters first return to the last snapshot; returns whether they did. With
++  // `shift_filter_analysis`, the filter analysis in AecState moves along.
++  virtual bool ShiftEchoPath(size_t num_blocks,
++                             bool restore_filters,
++                             bool shift_filter_analysis) {
++    return false;
++  }
+ };
+ 
+ }  // namespace webrtc
+diff --git a/webrtc/modules/audio_processing/aec3/filter_analyzer.cc b/webrtc/modules/audio_processing/aec3/filter_analyzer.cc
+index d8fd3aa..ba19868 100644
+--- a/webrtc/modules/audio_processing/aec3/filter_analyzer.cc
++++ b/webrtc/modules/audio_processing/aec3/filter_analyzer.cc
+@@ -201,6 +201,39 @@ void FilterAnalyzer::SetRegionToAnalyze(size_t filter_size) {
+   RTC_DCHECK_LE(r.start_sample_, r.end_sample_);
+ }
+ 
++void FilterAnalyzer::ShiftFilters(size_t num_partitions) {
++  const size_t num_samples = num_partitions * kBlockSize;
++  for (size_t ch = 0; ch < h_highpass_.size(); ++ch) {
++    std::vector<float>& h = h_highpass_[ch];
++    const size_t shift = std::min(num_samples, h.size());
++    std::copy_backward(h.begin(), h.end() - shift, h.end());
++    std::fill(h.begin(), h.begin() + shift, 0.f);
++
++    auto& st_ch = filter_analysis_states_[ch];
++    if (h.empty()) {
++      continue;
++    }
++    st_ch.peak_index = std::min(st_ch.peak_index + num_samples, h.size() - 1);
++    filter_delays_blocks_[ch] = st_ch.peak_index >> kBlockSizeLog2;
++    st_ch.consistent_filter_detector.Shift(
++        num_samples, static_cast<int>(num_partitions), h.size());
++  }
++  min_filter_delay_blocks_ = *std::min_element(filter_delays_blocks_.begin(),
++                                               filter_delays_blocks_.end());
++}
++
++void FilterAnalyzer::ConsistentFilterDetector::Shift(size_t num_samples,
++                                                     int num_blocks,
++                                                     size_t filter_size) {
++  filter_floor_low_limit_ =
++      std::min(filter_floor_low_limit_ + num_samples, filter_size);
++  if (filter_floor_high_limit_ != 0) {
++    filter_floor_high_limit_ =
++        std::min(filter_floor_high_limit_ + num_samples, filter_size);
++  }
++  consistent_delay_reference_ += num_blocks;
++}
++
+ FilterAnalyzer::ConsistentFilterDetector::ConsistentFilterDetector(
+     const EchoCanceller3Config& config)
+     : active_render_threshold_(config.render_levels.active_render_limit *
+diff --git a/webrtc/modules/audio_processing/aec3/filter_analyzer.h b/webrtc/modules/audio_processing/aec3/filter_analyzer.h
+index 9aec8b1..b85240e 100644
+--- a/webrtc/modules/audio_processing/aec3/filter_analyzer.h
++++ b/webrtc/modules/audio_processing/aec3/filter_analyzer.h
+@@ -68,6 +68,10 @@ class FilterAnalyzer {
+   // Public for testing purposes only.
+   void SetRegionToAnalyze(size_t filter_size);
+ 
++  // Follows a filter delayed by whole partitions (Subtractor::ShiftFilters()),
++  // keeping the peak, the delay and its consistency.
++  void ShiftFilters(size_t num_partitions);
++
+  private:
+   struct FilterAnalysisState;
+ 
+@@ -98,6 +102,7 @@ class FilterAnalyzer {
+                 const Block& x_block,
+                 size_t peak_index,
+                 int delay_blocks);
++    void Shift(size_t num_samples, int num_blocks, size_t filter_size);
+ 
+    private:
+     bool significant_peak_;
+diff --git a/webrtc/modules/audio_processing/aec3/reverb_decay_estimator.h b/webrtc/modules/audio_processing/aec3/reverb_decay_estimator.h
+index 6d9d849..6e58cb0 100644
+--- a/webrtc/modules/audio_processing/aec3/reverb_decay_estimator.h
++++ b/webrtc/modules/audio_processing/aec3/reverb_decay_estimator.h
+@@ -45,6 +45,9 @@ class ReverbDecayEstimator {
+   }
+   // Dumps debug data.
+   void Dump(ApmDataDumper* data_dumper) const;
++  // Drops the analysis in progress, which a filter shift invalidates; the
++  // current decay estimate is kept.
++  void HandleFilterShift() { ResetDecayEstimation(); }
+ 
+  private:
+   void EstimateDecay(rtc::ArrayView<const float> filter, int peak_block);
+diff --git a/webrtc/modules/audio_processing/aec3/reverb_model_estimator.h b/webrtc/modules/audio_processing/aec3/reverb_model_estimator.h
+index 550239c..faa35c2 100644
+--- a/webrtc/modules/audio_processing/aec3/reverb_model_estimator.h
++++ b/webrtc/modules/audio_processing/aec3/reverb_model_estimator.h
+@@ -62,6 +62,13 @@ class ReverbModelEstimator {
+     reverb_decay_estimators_[0]->Dump(data_dumper);
+   }
+ 
++  // See ReverbDecayEstimator::HandleFilterShift().
++  void HandleFilterShift() {
++    for (auto& estimator : reverb_decay_estimators_) {
++      estimator->HandleFilterShift();
++    }
++  }
++
+  private:
+   std::vector<std::unique_ptr<ReverbDecayEstimator>> reverb_decay_estimators_;
+   std::vector<ReverbFrequencyResponse> reverb_frequency_responses_;
+diff --git a/webrtc/modules/audio_processing/aec3/subtractor.cc b/webrtc/modules/audio_processing/aec3/subtractor.cc
+index aa36bb2..4bfc06a 100644
+--- a/webrtc/modules/audio_processing/aec3/subtractor.cc
++++ b/webrtc/modules/audio_processing/aec3/subtractor.cc
+@@ -60,6 +60,13 @@ void ScaleFilterOutput(rtc::ArrayView<const float> y,
+   }
+ }
+ 
++// Delays an impulse response by `num_samples`, keeping its length.
++void ShiftImpulseResponse(size_t num_samples, std::vector<float>& h) {
++  const size_t shift = std::min(num_samples, h.size());
++  std::copy_backward(h.begin(), h.end() - shift, h.end());
++  std::fill(h.begin(), h.begin() + shift, 0.f);
++}
++
+ }  // namespace
+ 
+ Subtractor::Subtractor(const EchoCanceller3Config& config,
+@@ -131,10 +138,67 @@ Subtractor::Subtractor(const EchoCanceller3Config& config,
+       H2_k.fill(0.f);
+     }
+   }
++
++  // Sized up front so that taking a snapshot never allocates.
++  filter_snapshots_.resize(num_capture_channels_);
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    FilterSnapshot& snapshot = filter_snapshots_[ch];
++    snapshot.refined = refined_filters_[ch]->GetFilter();
++    snapshot.coarse = coarse_filter_[ch]->GetFilter();
++    snapshot.refined_impulse_response.reserve(
++        refined_impulse_responses_[ch].capacity());
++  }
+ }
+ 
+ Subtractor::~Subtractor() = default;
+ 
++void Subtractor::SnapshotFilters() {
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    FilterSnapshot& snapshot = filter_snapshots_[ch];
++    snapshot.refined = refined_filters_[ch]->GetFilter();
++    snapshot.coarse = coarse_filter_[ch]->GetFilter();
++    snapshot.refined_size = refined_filters_[ch]->SizePartitions();
++    snapshot.coarse_size = coarse_filter_[ch]->SizePartitions();
++    snapshot.refined_impulse_response = refined_impulse_responses_[ch];
++  }
++  has_filter_snapshot_ = true;
++}
++
++bool Subtractor::RestoreFilters() {
++  if (!has_filter_snapshot_) {
++    return false;
++  }
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    const FilterSnapshot& snapshot = filter_snapshots_[ch];
++    refined_filters_[ch]->SetFilter(snapshot.refined_size, snapshot.refined);
++    coarse_filter_[ch]->SetFilter(snapshot.coarse_size, snapshot.coarse);
++    std::vector<float>& h = refined_impulse_responses_[ch];
++    std::copy(snapshot.refined_impulse_response.begin(),
++              snapshot.refined_impulse_response.begin() +
++                  std::min(h.size(), snapshot.refined_impulse_response.size()),
++              h.begin());
++    refined_filters_[ch]->ComputeFrequencyResponse(
++        &refined_frequency_responses_[ch]);
++  }
++  has_filter_snapshot_ = false;
++  return true;
++}
++
++void Subtractor::ShiftFilters(size_t num_partitions) {
++  for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
++    refined_filters_[ch]->ShiftPartitions(num_partitions);
++    coarse_filter_[ch]->ShiftPartitions(num_partitions);
++    ShiftImpulseResponse(num_partitions * kFftLengthBy2,
++                         refined_impulse_responses_[ch]);
++    if (ch < coarse_impulse_responses_.size()) {
++      ShiftImpulseResponse(num_partitions * kFftLengthBy2,
++                           coarse_impulse_responses_[ch]);
++    }
++    refined_filters_[ch]->ComputeFrequencyResponse(
++        &refined_frequency_responses_[ch]);
++  }
++}
++
+ void Subtractor::HandleEchoPathChange(
+     const EchoPathVariability& echo_path_variability) {
+   const auto full_reset = [&]() {
+diff --git a/webrtc/modules/audio_processing/aec3/subtractor.h b/webrtc/modules/audio_processing/aec3/subtractor.h
+index 86159a3..22697e3 100644
+--- a/webrtc/modules/audio_processing/aec3/subtractor.h
++++ b/webrtc/modules/audio_processing/aec3/subtractor.h
+@@ -59,6 +59,17 @@ class Subtractor {
+   // Exits the initial state.
+   void ExitInitialState();
+ 
++  // Copies the refined and coarse filters for RestoreFilters().
++  void SnapshotFilters();
++
++  // Returns the filters to the last snapshot, once; returns false if there is
++  // none.
++  bool RestoreFilters();
++
++  // Delays the refined and coarse filters by whole partitions, as when the
++  // capture signal is delayed by as many blocks.
++  void ShiftFilters(size_t num_partitions);
++
+   // Returns the block-wise frequency responses for the refined adaptive
+   // filters.
+   const std::vector<std::vector<std::array<float, kFftLengthBy2Plus1>>>&
+@@ -143,6 +154,16 @@ class Subtractor {
+       refined_frequency_responses_;
+   std::vector<std::vector<float>> refined_impulse_responses_;
+   std::vector<std::vector<float>> coarse_impulse_responses_;
++
++  struct FilterSnapshot {
++    std::vector<std::vector<FftData>> refined;
++    std::vector<std::vector<FftData>> coarse;
++    size_t refined_size = 0;
++    size_t coarse_size = 0;
++    std::vector<float> refined_impulse_response;
++  };
++  std::vector<FilterSnapshot> filter_snapshots_;
++  bool has_filter_snapshot_ = false;
+ };
+ 
+ }  // namespace webrtc

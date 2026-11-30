@@ -59,6 +59,7 @@ ExternalProject_Add(webrtc_apm_build
     "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${_apm_root}"
     "${GIT_EXECUTABLE}" apply -p1
       "${CMAKE_CURRENT_LIST_DIR}/patches/0001-msvc-cxx17-designated-initializers.patch"
+      "${CMAKE_CURRENT_LIST_DIR}/patches/0002-aec3-echo-path-shift.patch"
   CONFIGURE_COMMAND
     ${_in_msvc_env} "${MESON_EXECUTABLE}" setup --reconfigure <BINARY_DIR> <SOURCE_DIR>
       --backend=ninja
