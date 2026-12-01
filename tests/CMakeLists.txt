@@ -43,3 +43,7 @@ add_test(NAME delay_tracker COMMAND delay_tracker)
 add_executable(live_callback live_callback_test.cpp)
 target_link_libraries(live_callback PRIVATE vm_aec_core)
 add_test(NAME live_callback COMMAND live_callback)
+
+add_executable(auto_delay auto_delay_test.cpp)
+target_link_libraries(auto_delay PRIVATE vm_aec_core)
+add_test(NAME auto_delay COMMAND auto_delay)

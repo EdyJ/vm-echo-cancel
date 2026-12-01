@@ -93,6 +93,11 @@ std::optional<double> DelayTracker::level_ms() const {
   return median(history_);
 }
 
+std::optional<double> DelayTracker::settled_level_ms() const {
+  if (history_.size() < static_cast<size_t>(options_.level_windows)) return std::nullopt;
+  return median(history_);
+}
+
 std::optional<int> DelayTracker::suggested_stream_delay_ms() const {
   if (!calibrated_ms_ || !min_level_ms_) return std::nullopt;
   const double step = options_.step_ms;
