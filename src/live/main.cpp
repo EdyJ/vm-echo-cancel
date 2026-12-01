@@ -186,9 +186,9 @@ int main(int argc, char** argv) {
 
   std::string error;
   live::RuntimeOptions run;
-  if (options.config_file.empty()) options.config_file = live::roaming_folder() / "vm_aec.ini";
   run.config_file = options.config_file;
-  if (!live::load_config(options.config_file, run.settings, run.config_created, error)) {
+  run.state_file = options.state_file;
+  if (!live::load_settings(run, error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 2;
   }
@@ -202,12 +202,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "--no-calibrate needs a fixed stream delay\n");
     return 2;
   }
-  live::strip_channels(run.settings.strip, run.strip);
-  live::bus_channels(run.settings.reference, run.ref);
+  live::apply_settings(run);
   if (options.strip_channels) run.strip = *options.strip_channels;
   if (options.ref_channels) run.ref = *options.ref_channels;
-  run.state_file =
-      options.state_file.empty() ? live::local_folder() / "state.ini" : options.state_file;
   run.calibrate = options.calibrate;
   run.bypass = options.bypass;
   DWORD console_mode = 0;

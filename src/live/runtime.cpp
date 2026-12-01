@@ -112,6 +112,17 @@ const char* command_kind(int32_t command) {
 
 }  // namespace
 
+bool load_settings(RuntimeOptions& options, std::string& error) {
+  if (options.config_file.empty()) options.config_file = roaming_folder() / "vm_aec.ini";
+  return load_config(options.config_file, options.settings, options.config_created, error);
+}
+
+void apply_settings(RuntimeOptions& options) {
+  strip_channels(options.settings.strip, options.strip);
+  bus_channels(options.settings.reference, options.ref);
+  if (options.state_file.empty()) options.state_file = local_folder() / "state.ini";
+}
+
 // What the hourly summary line counts since the previous one.
 struct Runtime::Hour {
   double start = 0.0;
@@ -438,14 +449,25 @@ void Runtime::check_tracker() {
 }
 
 void Runtime::status_tick(double now) {
+  using Mode = RuntimeStatus::Mode;
   const LiveCounters c = live_->counters();
   const vmec::AecStats s = live_->aec_stats();
   const TrackerView view = worker_->view();
   const bool quiet = last_buffer_qpc_ == 0 || now - last_callback_seconds() > kQuietSeconds;
-  const int mode_index = quiet ? 3 : c.watchdog_tripped ? 2 : live_->bypass() ? 1 : 0;
-  hour_->seconds[mode_index] += kStatusSeconds;
+  status_.mode = quiet                ? Mode::NoCallbacks
+                 : c.watchdog_tripped ? Mode::Watchdog
+                 : live_->bypass()    ? Mode::Bypass
+                                      : Mode::Aec;
+  status_.watchdog_latched = watchdog_.latched();
+  status_.stream_delay_ms = live_->stream_delay_ms();
+  status_.delay_mode = delay_mode();
+  status_.echo_ms = view.level;
+  status_.low_delay = low_delay_;
+  status_.erle_db = s.erle_db;
+  hour_->seconds[static_cast<int>(status_.mode)] += kStatusSeconds;
   const uint64_t reference_seconds = worker_->reference_seconds();
-  if (reference_seconds != reference_seconds_seen_ && mode_index == 0 && !std::isnan(s.erle_db))
+  if (reference_seconds != reference_seconds_seen_ && status_.mode == Mode::Aec &&
+      !std::isnan(s.erle_db))
     hour_->erle.push_back(s.erle_db);
   reference_seconds_seen_ = reference_seconds;
   if (view.level) {
@@ -454,10 +476,9 @@ void Runtime::status_tick(double now) {
   }
 
   if (options_.status) {
-    const char* mode = quiet ? "NO CALLS"
-                       : c.watchdog_tripped ? (watchdog_.latched() ? "WATCHDOG!" : "WATCHDOG")
-                       : live_->bypass()    ? "BYPASS"
-                                            : "AEC";
+    const char* const modes[] = {"AEC", "BYPASS",
+                                 status_.watchdog_latched ? "WATCHDOG!" : "WATCHDOG", "NO CALLS"};
+    const char* mode = modes[static_cast<int>(status_.mode)];
     std::string echo;
     if (view.enabled) {
       echo = " | echo " + ms_or_dash(view.level) + " ms";
@@ -475,7 +496,7 @@ void Runtime::status_tick(double now) {
                   "[%8.1f] %-9s delay %d ms, %d blocks, %s%s | ERL %.1f ERLE %.1f dB | IN %s | OUT "
                   "%s | ref miss %llu unused %llu | drops ev %llu rec %llu trk %llu | pauses "
                   "%llu%s",
-                  now, mode, live_->stream_delay_ms(), s.filter_blocks, delay_mode().c_str(),
+                  now, mode, live_->stream_delay_ms(), s.filter_blocks, status_.delay_mode.c_str(),
                   echo.c_str(), s.erl_db, s.erle_db, window_[0].text().c_str(),
                   window_[1].text().c_str(), static_cast<unsigned long long>(c.ref_missing),
                   static_cast<unsigned long long>(c.ref_unused),
@@ -656,6 +677,7 @@ void Runtime::save_replay() {
   const double seconds = options_.settings.replay_seconds;
   event("replay", "saving the last %.0f s to %s", seconds,
         (replay_folder_ / context.base_name).u8string().c_str());
+  status_.replay = RuntimeStatus::Replay::Saving;
   const probe::ReplayBuffer* buffer = replay_.get();
   replay_save_ = std::async(std::launch::async, [buffer, seconds, context] {
     return live::save_replay(*buffer, seconds, context);
@@ -663,6 +685,8 @@ void Runtime::save_replay() {
 }
 
 void Runtime::report_replay(ReplayResult r) {
+  status_.replay = r.ok ? RuntimeStatus::Replay::Saved : RuntimeStatus::Replay::Failed;
+  status_.replay_time = local_time_text().substr(11);
   if (!r.ok) {
     event("error", "replay not saved: %s", r.error.c_str());
     return;

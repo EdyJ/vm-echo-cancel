@@ -8,6 +8,7 @@
 #include "probe.h"
 #include "replay_buffer.h"
 #include "replay_save.h"
+#include "runtime_status.h"
 #include "session.h"
 #include "timing.h"
 #include "vmremote.h"
@@ -42,6 +43,13 @@ struct RuntimeOptions {
   std::function<void(const std::string& line)> status;
 };
 
+// Reads the settings file options.config_file (default: roaming_folder() / "vm_aec.ini", written
+// with the defaults when missing) into options.settings.
+bool load_settings(RuntimeOptions& options, std::string& error);
+// The insert channels of options.settings' strip and reference bus, and the state file when none
+// is set: local_folder() / "state.ini".
+void apply_settings(RuntimeOptions& options);
+
 // vm_aec without a front end: echo cancellation in VoiceMeeter's callback, kept connected
 // (Connection), the stream delay learned or fixed, the watchdog re-armed (WatchdogPolicy), events
 // in the event log and on the console, and a summary line per hour. The console front end and the
@@ -66,6 +74,10 @@ class Runtime {
 
   double seconds() const;  // since start()
   bool recording_failed() const { return writer_ != nullptr && writer_->failed(); }
+  const RuntimeStatus& status() const { return status_; }
+  bool bypass() const { return live_ != nullptr && live_->bypass(); }
+  bool watchdog_latched() const { return watchdog_.latched(); }
+  std::filesystem::path log_folder() const { return log_.path().parent_path(); }
 
   // Main thread.
   void toggle_bypass();
@@ -137,6 +149,7 @@ class Runtime {
   uint64_t delay_changes_ = 0;
   uint64_t reference_seconds_seen_ = 0;
   double next_status_ = 0.0;
+  RuntimeStatus status_;
   bool recording_failure_reported_ = false;
   std::unique_ptr<Hour> hour_;
   std::future<ReplayResult> replay_save_;  // reads replay_, so declared after it
