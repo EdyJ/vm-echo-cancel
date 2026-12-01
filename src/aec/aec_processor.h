@@ -52,6 +52,9 @@ AecSettings recommended_aec_settings();
 // The refined filter length, in 4 ms blocks, of the AEC3 configuration `settings` uses for its
 // reference channel count.
 int configured_filter_blocks(const AecSettings& settings);
+// Sets the refined and coarse filters and their initial phases to `blocks` in both AEC3
+// configurations.
+void set_filter_blocks(AecSettings& settings, int blocks);
 
 // The delay APM adds on top of AecProcessor::latency_samples() (AEC3's block framing and band
 // splitting), in samples: the lag that best aligns the output with the input for white noise at

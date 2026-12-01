@@ -9,18 +9,6 @@
 
 namespace vmec {
 
-namespace {
-
-void set_filter_blocks(webrtc::EchoCanceller3Config& config, int blocks) {
-  const size_t n = static_cast<size_t>(blocks);
-  config.filter.refined.length_blocks = n;
-  config.filter.coarse.length_blocks = n;
-  config.filter.refined_initial.length_blocks = n;
-  config.filter.coarse_initial.length_blocks = n;
-}
-
-}  // namespace
-
 struct AecProcessor::Engine {
   rtc::scoped_refptr<webrtc::AudioProcessing> apm;
   webrtc::StreamConfig mic_config;
@@ -32,17 +20,15 @@ struct AecProcessor::Engine {
 AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings, int filter_blocks) {
   // Switching between mono and stereo processing rebuilds AEC3's block processor inside
   // ProcessStream; without detection, a stereo reference is processed as stereo throughout.
-  webrtc::EchoCanceller3Config aec3 = settings.aec3;
+  AecSettings s = settings;
+  if (filter_blocks != configured_filter_blocks(s)) set_filter_blocks(s, filter_blocks);
+  webrtc::EchoCanceller3Config aec3 = s.aec3;
   aec3.filter.export_linear_aec_output = settings.export_linear;
   aec3.multi_channel.detect_stereo_content = false;
-  std::optional<webrtc::EchoCanceller3Config> multichannel = settings.aec3_multichannel;
+  std::optional<webrtc::EchoCanceller3Config> multichannel = s.aec3_multichannel;
   if (multichannel) {
     multichannel->filter.export_linear_aec_output = settings.export_linear;
     multichannel->multi_channel.detect_stereo_content = false;
-  }
-  if (filter_blocks != configured_filter_blocks(settings)) {
-    set_filter_blocks(aec3, filter_blocks);
-    if (multichannel) set_filter_blocks(*multichannel, filter_blocks);
   }
 
   auto engine = std::make_unique<Engine>();
@@ -73,6 +59,18 @@ int configured_filter_blocks(const AecSettings& settings) {
       settings.ref_channels > 1 && settings.aec3_multichannel ? *settings.aec3_multichannel
                                                               : settings.aec3;
   return static_cast<int>(config.filter.refined.length_blocks);
+}
+
+void set_filter_blocks(AecSettings& settings, int blocks) {
+  const size_t n = static_cast<size_t>(blocks);
+  for (webrtc::EchoCanceller3Config* c :
+       {&settings.aec3, settings.aec3_multichannel ? &*settings.aec3_multichannel : nullptr}) {
+    if (c == nullptr) continue;
+    c->filter.refined.length_blocks = n;
+    c->filter.coarse.length_blocks = n;
+    c->filter.refined_initial.length_blocks = n;
+    c->filter.coarse_initial.length_blocks = n;
+  }
 }
 
 AecSettings recommended_aec_settings() {
