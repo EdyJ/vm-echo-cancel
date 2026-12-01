@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -189,12 +190,14 @@ int main(int argc, char** argv) {
   if (out_dir.empty()) out_dir = live ? fs::path("build") / "m3" / "live" : fs::path("build") / "m2" / preset;
   fs::create_directories(out_dir);
 
+  // The mic noise floor from the set's near-end recording; a set without one, such as a vm_aec
+  // replay's, takes each clip's own.
   harness::Clip nearend;
-  if (!set.build("nearend", nearend, error)) {
-    std::printf("noise floor: %s\n", error.c_str());
-    return 1;
-  }
-  const double floor = harness::noise_floor_dbfs(nearend);
+  std::optional<double> set_floor;
+  if (set.build("nearend", nearend, error))
+    set_floor = harness::noise_floor_dbfs(nearend);
+  else
+    std::printf("noise floor: %s; using each clip's own\n", error.c_str());
 
   const std::vector<std::string> changes = harness::describe_changes(settings);
   {
@@ -221,6 +224,7 @@ int main(int argc, char** argv) {
     const fs::path dir = out_dir / name;
     fs::create_directories(dir);
     const harness::Processed p = live ? live_processed(clip) : harness::process_clip(clip, settings);
+    const double floor = set_floor ? *set_floor : harness::noise_floor_dbfs(clip);
     const harness::ClipMetrics m =
         harness::analyze(clip, p, set.convergence_seconds(), floor, dir / "timeseries.csv");
     const std::string json = metrics_json(clip, p, m);
@@ -293,8 +297,11 @@ int main(int argc, char** argv) {
     md << "# AEC harness: preset `" << preset << "`\n\n";
   md << "Settings changed from AecSettings{}:" << (changes.empty() ? " none" : "") << "\n\n";
   for (const auto& line : changes) md << "- `" << line << "`\n";
-  md << "\nMic noise floor (nearend, 10th percentile of 100 ms levels above 100 Hz): "
-     << cell(floor) << " dBFS.\n\n";
+  if (set_floor)
+    md << "\nMic noise floor (nearend, 10th percentile of 100 ms levels above 100 Hz): "
+       << cell(*set_floor) << " dBFS.\n\n";
+  else
+    md << "\nMic noise floor: each clip's own (10th percentile of 100 ms levels above 100 Hz).\n\n";
   md << "## Far-end only\n\n"
         "| clip | s | ERLE dB | 1 s p10 | linear 0-8k | final 0-8k | final >8k | out above floor "
         "dB | loud 100 ms % | converge s | AEC3 ERLE |\n"
