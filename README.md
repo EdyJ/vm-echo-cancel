@@ -43,6 +43,8 @@ The tests:
 - `watchdog_policy`: the watchdog re-armed 60 s after a trip, latched by the third trip within an hour until re-armed by hand.
 - `event_log`: the event log's line format, size cap and rotation.
 - `replay`: the replay buffer behind `vm_aec`'s callback path on synthetic Banana buffers: no allocation in the callback, a 10 s save with a resync, a bypass stretch and a reordered cycle in it, loaded sample for sample through the harness's recording set, and `aec_harness --live` run on it; a buffer lapped while reading is reported incomplete.
+- `tray_status`: the tray's tooltip per mode, the longest one within Windows' 127 characters, and its notifications: once per watchdog latch and once per 30 s without callbacks, none before the first callbacks.
+- `tray_app`: the tray icon per mode at 16–32 pixels, and the autostart value: written quoted, recognised in any case, with or without quotes and arguments, and not for another executable.
 - `vmremote_load`: finds `VoicemeeterRemote64.dll` through VoiceMeeter's uninstall registry key and resolves its required entry points without logging in. It is skipped when VoiceMeeter is not installed.
 
 After the first run, `build/vm_echo_cancel.sln` opens in Visual Studio. The workflow steps can also run separately:
@@ -73,11 +75,17 @@ Stop it with Ctrl+C or by closing its window; both unregister the callback and f
 
 `vm_aec` registers the same callback as `vm_probe` and runs `AecProcessor` with `recommended_aec_settings()` on the configured strip (default strip 1), with the configured bus (default A1) from the previous cycle as the reference. The processed mono goes to both strip channels; every other channel passes through. Only one client can hold the inserts, so `vm_probe` and `vm_aec` cannot run at the same time. Audio may glitch briefly while the callback registers and unregisters.
 
+It comes in two front ends that run the same thing. Only one of them runs at a time per session: a second launch of either refuses to start, and a second `vm_aec` opens the running tray's menu instead.
+
+- `build\src\live\Release\vm_aec.exe`, for daily use, runs from the notification area with the settings file and no options. The icon shows the mode: a green disc for AEC, a grey disc with a bar for bypass, a red triangle for the watchdog, a grey ring while VoiceMeeter sends no callbacks. The tooltip shows the mode, the stream delay against the echo delay, ERLE and the latest replay save. The menu (right or left click) toggles bypass, re-arms a latched watchdog, saves the replay buffer, opens the log folder and the settings file (read at the next start), turns starting at login on and off, and quits. Notifications come only when echo cancellation is off without being asked to: the watchdog latched, or no callbacks for 30 s after they had arrived. Start at login is the value `vm-echo-cancel` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, holding the path of the `vm_aec.exe` that set it; quit it before rebuilding, since it holds the executable.
+- `vm_aec_console` runs from the console, for diagnostics and recordings:
+
 ```
-build\src\live\Release\vm_aec.exe [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]
-                                  [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]
-                                  [--seconds N] [--console-log FILE] [--strip-channels L,R]
-                                  [--ref-channels L,R] [--priority normal|above|high]
+build\src\live\Release\vm_aec_console.exe [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]
+                                          [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL]
+                                          [--out DIR] [--seconds N] [--console-log FILE]
+                                          [--strip-channels L,R] [--ref-channels L,R]
+                                          [--priority normal|above|high]
 ```
 
 - Settings come from `%APPDATA%\vm-echo-cancel\vm_aec.ini` (or `--config`), written with commented defaults when missing: `[routing] strip` (hardware input 1–3), `[routing] reference` (A1, A2, A3, B1 or B2), `[aec] stream_delay` (`auto` or a fixed value in ms), `[replay] seconds`, `folder` and `[log] folder`, `max_size_kb`, `files`. `--strip`, `--reference` and `--stream-delay` override them; `--strip-channels` and `--ref-channels` override the insert channels, which otherwise follow VoiceMeeter Banana's layout.
