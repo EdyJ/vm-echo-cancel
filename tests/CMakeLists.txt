@@ -65,3 +65,7 @@ add_test(NAME resync_detector COMMAND resync_detector)
 add_executable(event_log event_log_test.cpp)
 target_link_libraries(event_log PRIVATE vm_aec_core)
 add_test(NAME event_log COMMAND event_log)
+
+add_executable(connection connection_test.cpp)
+target_link_libraries(connection PRIVATE vm_aec_core)
+add_test(NAME connection COMMAND connection)
