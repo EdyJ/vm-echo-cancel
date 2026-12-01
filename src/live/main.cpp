@@ -1,6 +1,6 @@
 // vm_aec: live echo cancellation in VoiceMeeter's callback, from the console. Runs live::Runtime
 // with vm_aec.ini and the command-line overrides, passes keys to it and prints its console lines,
-// with the status once a second.
+// with the status line kept at the bottom of the console and updated once a second.
 
 #include "config.h"
 #include "runtime.h"
@@ -39,8 +39,9 @@ const char* const kUsage =
     "  --record LABEL        record DIR/<yyyymmdd-hhmmss>_LABEL_{mic,ref,out}.wav + .json\n"
     "  --out DIR             recording folder (default: captures\\m3)\n"
     "  --seconds N           stop after N seconds (default: run until q or Ctrl+C)\n"
-    "  --console-log FILE    also write the console output to FILE (default with --record:\n"
-    "                        DIR/<yyyymmdd-hhmmss>_LABEL.log); events also go to the event log\n"
+    "  --console-log FILE    also write the console output, except the status line, to FILE\n"
+    "                        (default with --record: DIR/<yyyymmdd-hhmmss>_LABEL.log); events\n"
+    "                        also go to the event log\n"
     "  --strip-channels L,R  input insert channels processed, instead of the strip's\n"
     "  --ref-channels L,R    output insert channels used as the reference, instead of the bus's\n"
     "  --priority CLASS      process priority class (default normal)\n";
@@ -122,9 +123,44 @@ bool parse_options(int argc, char** argv, Options& options) {
 }
 
 FILE* g_console_log = nullptr;
+std::string g_status;  // the status line at the bottom of the console; empty when none is shown
+
+// One less than the console's buffer width, so the status line never wraps.
+size_t status_columns() {
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info) || info.dwSize.X < 2)
+    return 79;
+  return static_cast<size_t>(info.dwSize.X - 1);
+}
+
+// Overwrites the cursor's row with text, cut or padded to the status width.
+void overwrite_row(const std::string& text) {
+  std::string row = text.substr(0, status_columns());
+  row.resize(status_columns(), ' ');
+  std::fputs(("\r" + row).c_str(), stdout);
+}
+
+void show_status(const std::string& line) {
+  g_status = line;
+  overwrite_row(g_status);
+  std::fflush(stdout);
+}
+
+void clear_status() {
+  if (g_status.empty()) return;
+  g_status.clear();
+  overwrite_row("");
+  std::fputs("\r", stdout);
+  std::fflush(stdout);
+}
 
 void print(const std::string& line) {
+  if (!g_status.empty()) {
+    overwrite_row("");
+    std::fputs("\r", stdout);
+  }
   std::fputs(line.c_str(), stdout);
+  if (!g_status.empty()) overwrite_row(g_status);
   std::fflush(stdout);
   if (g_console_log != nullptr) {
     std::fputs(line.c_str(), g_console_log);
@@ -174,6 +210,8 @@ int main(int argc, char** argv) {
       options.state_file.empty() ? live::local_folder() / "state.ini" : options.state_file;
   run.calibrate = options.calibrate;
   run.bypass = options.bypass;
+  DWORD console_mode = 0;
+  if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &console_mode)) run.status = show_status;
 
   run.record = !options.label.empty();
   if (run.record) {
@@ -237,6 +275,7 @@ int main(int argc, char** argv) {
     }
     Sleep(kLoopMs);
   }
+  clear_status();
   runtime.stop();
   if (runtime.recording_failed()) exit_code = 1;
   probe::signal_stopped();
