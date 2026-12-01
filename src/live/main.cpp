@@ -47,7 +47,7 @@ const char* const kUsage =
 
 const char* const kKeys =
     "keys: b bypass on/off, a adopt the suggested echo delay (fixed delay), r reset AEC3,\n"
-    "      m marker, w re-arm the watchdog, q quit\n";
+    "      m marker, w re-arm the watchdog, s save the replay buffer, q quit\n";
 
 struct Options {
   std::filesystem::path config_file;
@@ -224,6 +224,7 @@ int main(int argc, char** argv) {
       else if (key == 'r') runtime.reset_aec();
       else if (key == 'm') runtime.add_marker();
       else if (key == 'w') runtime.rearm_watchdog();
+      else if (key == 's') runtime.save_replay();
       else if (key == 'q') quit = true;
       else if (key == 'h' || key == '?') print(kKeys);
     }

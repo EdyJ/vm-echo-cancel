@@ -67,9 +67,16 @@ void test_config() {
          "environment variables expanded in the log folder");
   expect(config.log_folder.empty() && config.log_max_size_kb == 1024 && config.log_files == 5,
          "log defaults");
+  expect(config.replay_seconds == 60 && config.replay_folder.empty(), "replay defaults");
+  Config replay;
+  expect(live::parse_config("[replay]\nseconds = 120\nfolder = %SystemRoot%\\replays\n", replay,
+                            error) &&
+             replay.replay_seconds == 120 && replay.replay_folder.filename() == "replays",
+         "replay seconds and folder");
 
   std::printf("rejected:\n");
   expect(fails_with("[log]\nfiles = 0\n", "files must be"), "0 log files rejected");
+  expect(fails_with("[replay]\nseconds = 5\n", "seconds must be"), "5 s replay rejected");
   expect(fails_with("[routing]\nstrip = 4\n", "line 2"), "strip 4 rejected");
   expect(fails_with("[routing]\nreference = A4\n", "reference must be"), "A4 rejected");
   expect(fails_with("[aec]\nstream_delay = 501\n", "stream_delay must be"), "501 ms rejected");
