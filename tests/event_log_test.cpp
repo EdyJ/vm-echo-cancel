@@ -1,8 +1,15 @@
 // live::EventLog: lines carry a timestamp, the kind and the text; at the size cap the file
 // rotates into numbered files, the oldest beyond `files` is deleted, no file exceeds the cap and
-// the lines stay in order across the files; reopening appends.
+// the lines stay in order across the files; reopening appends. A viewer holding vm_aec.log or
+// vm_aec.1.log without delete sharing stops rotation without losing a line, with one error line,
+// and rotation resumes once it lets go.
 
 #include "event_log.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -32,9 +39,80 @@ int number_in(const std::string& line) {
   return at == std::string::npos ? -1 : std::stoi(line.substr(at + 6));
 }
 
+// Opens `path` for reading as a viewer that does not share delete access.
+HANDLE hold(const fs::path& path) {
+  return CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+// Event numbers across the files, oldest first, and the error lines.
+std::vector<int> numbers_in(const fs::path& dir, int& errors) {
+  std::vector<int> numbers;
+  errors = 0;
+  for (const char* name : {"vm_aec.2.log", "vm_aec.1.log", "vm_aec.log"})
+    for (const std::string& line : lines_of(dir / name)) {
+      if (line.find("  error     ") != std::string::npos) ++errors;
+      else numbers.push_back(number_in(line));
+    }
+  return numbers;
+}
+
+bool consecutive_from_zero(const std::vector<int>& numbers, int last) {
+  bool ok = !numbers.empty() && numbers.back() == last;
+  for (size_t i = 0; i < numbers.size(); ++i) ok &= numbers[i] == static_cast<int>(i);
+  return ok;
+}
+
+// A viewer holding vm_aec.log, then vm_aec.1.log, across rotations: the log keeps growing with one
+// error line and loses nothing; rotation resumes once the viewer lets go.
+void test_held_open() {
+  const fs::path dir = fs::temp_directory_path() / "vmec_event_log_held";
+  fs::remove_all(dir);
+  const fs::path file = dir / "vm_aec.log";
+  live::EventLog log;
+  std::string error;
+  expect(log.open(file, 1000, 3, error), "open: " + error);
+  int n = 0;
+  for (; n < 10; ++n) log.write("test", "event " + std::to_string(n));
+
+  HANDLE viewer = hold(file);
+  expect(viewer != INVALID_HANDLE_VALUE, "viewer holds vm_aec.log");
+  for (; n < 60; ++n) log.write("test", "event " + std::to_string(n));
+  int errors = 0;
+  std::vector<int> numbers = numbers_in(dir, errors);
+  std::printf("held vm_aec.log: %zu events, %d error lines, vm_aec.log %llu bytes\n",
+              numbers.size(), errors, static_cast<unsigned long long>(fs::file_size(file)));
+  expect(!fs::exists(dir / "vm_aec.1.log") && consecutive_from_zero(numbers, 59) && errors == 1,
+         "no rotation while held: every event kept, one error line");
+  CloseHandle(viewer);
+
+  log.write("test", "event " + std::to_string(n++));
+  expect(fs::exists(dir / "vm_aec.1.log") && lines_of(file).size() == 1,
+         "rotates at the next line once released");
+
+  viewer = hold(dir / "vm_aec.1.log");
+  for (; n < 100; ++n) log.write("test", "event " + std::to_string(n));
+  numbers = numbers_in(dir, errors);
+  std::printf("held vm_aec.1.log: %zu events, %d error lines\n", numbers.size(), errors);
+  expect(consecutive_from_zero(numbers, 99) && errors == 2,
+         "vm_aec.1.log held: every event kept, one more error line");
+  CloseHandle(viewer);
+  log.write("test", "event " + std::to_string(n++));
+  log.close();
+  numbers = numbers_in(dir, errors);
+  expect(lines_of(file).size() == 1 && numbers.back() == 100, "rotates again once released");
+
+  bool leftovers = false;
+  for (const auto& entry : fs::directory_iterator(dir))
+    leftovers |= entry.path().filename().u8string().find("rotating") != std::string::npos;
+  expect(!leftovers, "no staged file left behind");
+  fs::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
+  test_held_open();
   const fs::path dir = fs::temp_directory_path() / "vmec_event_log_test";
   fs::remove_all(dir);
   const fs::path file = dir / "logs" / "vm_aec.log";

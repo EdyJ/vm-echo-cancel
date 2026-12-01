@@ -50,34 +50,65 @@ std::filesystem::path EventLog::numbered(int n) const {
   return p;
 }
 
-void EventLog::rotate() {
+bool EventLog::rotate(std::string& failure) {
   std::fclose(file_);
   file_ = nullptr;
-  std::error_code ec;
+  namespace fs = std::filesystem;
+  std::error_code ec, ignored;
+  bool moved = false;
   if (files_ > 1) {
-    std::filesystem::remove(numbered(files_ - 1), ec);
-    for (int n = files_ - 2; n >= 1; --n) std::filesystem::rename(numbered(n), numbered(n + 1), ec);
-    std::filesystem::rename(path_, numbered(1), ec);
+    // The log moves aside first, so that nothing else moves unless it can; a name of its own keeps
+    // any earlier leftover.
+    fs::path staged = path_;
+    staged += ".rotating-" + std::to_string(GetTickCount64());
+    fs::rename(path_, staged, ec);
+    if (!ec) {
+      fs::remove(numbered(files_ - 1), ignored);
+      for (int n = files_ - 2; n >= 1; --n) fs::rename(numbered(n), numbered(n + 1), ignored);
+      fs::rename(staged, numbered(1), ec);
+      if (ec) fs::rename(staged, path_, ignored);
+      moved = !ec;
+    }
   } else {
-    std::filesystem::remove(path_, ec);
+    fs::remove(path_, ec);
+    moved = !ec;
   }
-  file_ = _wfsopen(path_.c_str(), L"wb", _SH_DENYWR);
+  if (!moved) failure = ec.message();
+  file_ = _wfsopen(path_.c_str(), moved ? L"wb" : L"ab", _SH_DENYWR);
   size_ = 0;
+  if (file_ != nullptr && !moved) {
+    _fseeki64(file_, 0, SEEK_END);
+    size_ = static_cast<uint64_t>(_ftelli64(file_));
+  }
+  return moved;
 }
 
-void EventLog::write(const std::string& kind, const std::string& text) {
-  char head[48];
-  std::snprintf(head, sizeof head, "%s  %-9s ", timestamp().c_str(), kind.c_str());
-  const std::string line = head + text + "\n";
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (file_ == nullptr) return;
-  if (size_ > 0 && size_ + line.size() > max_bytes_) {
-    rotate();
-    if (file_ == nullptr) return;
-  }
+void EventLog::append(const std::string& line) {
   std::fwrite(line.data(), 1, line.size(), file_);
   std::fflush(file_);
   size_ += line.size();
+}
+
+std::string EventLog::line(const std::string& kind, const std::string& text) {
+  char head[48];
+  std::snprintf(head, sizeof head, "%s  %-9s ", timestamp().c_str(), kind.c_str());
+  return head + text + "\n";
+}
+
+void EventLog::write(const std::string& kind, const std::string& text) {
+  const std::string entry = line(kind, text);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (file_ == nullptr) return;
+  if (size_ > 0 && size_ + entry.size() > max_bytes_) {
+    std::string failure;
+    const bool rotated = rotate(failure);
+    if (file_ == nullptr) return;
+    if (!rotated && !rotation_failed_)
+      append(line("error", "cannot rotate " + path_.filename().u8string() + " (" + failure +
+                               "); appending to it until it can"));
+    rotation_failed_ = !rotated;
+  }
+  append(entry);
 }
 
 }  // namespace live
