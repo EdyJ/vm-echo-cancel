@@ -1,8 +1,10 @@
-// vm_aec: live echo cancellation in VoiceMeeter's callback, from the console. Runs live::Runtime
+// vm_aec_console: live echo cancellation in VoiceMeeter's callback, from the console, for
+// diagnostics and recordings; vm_aec is the same from the notification area. Runs live::Runtime
 // with vm_aec.ini and the command-line overrides, passes keys to it and prints its console lines,
 // with the status line kept at the bottom of the console and updated once a second.
 
 #include "config.h"
+#include "instance.h"
 #include "runtime.h"
 #include "session.h"
 
@@ -23,10 +25,11 @@ namespace {
 constexpr DWORD kLoopMs = 50;
 
 const char* const kUsage =
-    "usage: vm_aec [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]\n"
-    "              [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]\n"
-    "              [--seconds N] [--console-log FILE] [--strip-channels L,R] [--ref-channels L,R]\n"
-    "              [--priority normal|above|high]\n"
+    "usage: vm_aec_console [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]\n"
+    "                      [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL]\n"
+    "                      [--out DIR] [--seconds N] [--console-log FILE]\n"
+    "                      [--strip-channels L,R] [--ref-channels L,R]\n"
+    "                      [--priority normal|above|high]\n"
     "  --config FILE         settings (default %APPDATA%\\vm-echo-cancel\\vm_aec.ini, written with\n"
     "                        the defaults when missing); the options below override them\n"
     "  --state FILE          learned stream delays (default\n"
@@ -183,6 +186,10 @@ const char* priority_name(DWORD priority_class) {
 int main(int argc, char** argv) {
   Options options;
   if (!parse_options(argc, argv, options)) return 2;
+  if (!live::claim_instance()) {
+    std::fprintf(stderr, "vm_aec is already running, in the tray or a console; quit it first\n");
+    return 1;
+  }
 
   std::string error;
   live::RuntimeOptions run;

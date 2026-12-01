@@ -87,3 +87,7 @@ add_test(NAME replay COMMAND replay)
 add_executable(tray_status tray_status_test.cpp)
 target_link_libraries(tray_status PRIVATE vm_aec_core)
 add_test(NAME tray_status COMMAND tray_status)
+
+add_executable(tray_app tray_app_test.cpp)
+target_link_libraries(tray_app PRIVATE vm_aec_core)
+add_test(NAME tray_app COMMAND tray_app)
