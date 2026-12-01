@@ -26,14 +26,17 @@ The tests:
 
 - `smoke_aec3`: AEC3 on synthetic 10 ms frames at 48 kHz. It requires at least 10 dB of echo reduction and near-end passthrough within 1 dB.
 - `aec3_factory_parity`: AEC3 built by `Aec3Factory` with the default configuration gives the same output as APM's built-in AEC3, sample for sample, with identical and with decorrelated stereo references.
-- `aec_processor`: `AecProcessor`'s latency for several block sizes, bit-exact output against APM run on 10 ms frames (default and recommended settings), the standby-engine reset, and no heap allocation inside `process()`.
+- `aec_processor`: `AecProcessor`'s latency for several block sizes, bit-exact output against APM run on 10 ms frames (default and recommended settings), the standby-engine reset, the swap to another filter length, and no heap allocation inside `process()`.
 - `spsc_ring`: the lock-free single-producer/single-consumer ring across two threads.
 - `wav_writer`: float32 WAV header and samples, before and after close.
-- `wav_reader`: reads back a `WavWriter` file and rejects non-float files.
+- `wav_reader`: reads back a `WavWriter` file, whole and in pieces, and rejects non-float files.
 - `harness_core`: the harness's FFT, resampler, GCC-PHAT, STOI, JSON reader, synthetic clips, and the alignment of a `vm_aec` recording's output.
 - `probe_capture`: the probe's callback and capture writer on synthetic VoiceMeeter buffers: pass-through, cycle pairing, drops, the JSON sidecar, and a block hook's output recorded as a third file. It does not need VoiceMeeter.
-- `live_callback`: `vm_aec`'s callback path on synthetic Banana buffers: strip 1 carries `AecProcessor`'s output for the previous cycle's A1 sample for sample, other channels pass through, bypass and the watchdog write the mic delayed by the processed path's latency, reference anomalies are counted, a new block size gets a new pipeline, and the callback allocates nothing.
+- `live_callback`: `vm_aec`'s callback path on synthetic Banana buffers: strip 1 carries `AecProcessor`'s output for the previous cycle's A1 sample for sample, also across a change of stream delay and filter length, other channels pass through, bypass and the watchdog write the mic delayed by the processed path's latency, reference anomalies are counted, a new block size gets a new pipeline, and the callback allocates nothing.
 - `delay_tracker`: the echo delay tracker on a synthetic echo with a known delay and jump, and on M2's `music-long` take when `captures/` holds it.
+- `auto_delay`: the auto stream delay on synthetic echo delays: unchanged on the reference machine's band, down and up steps with the filter length keeping the window's far end, the first run with the echo at 120 ms (also split over several runs), and with the tracker on a synthetic echo.
+- `auto_delay_replay`: the auto stream delay replayed with the tracker over M3's hour and M4's call: unchanged at 44 ms / 21 blocks with no margin warning, and settling at 44 ms / 21 blocks from an empty state on the call. About 45 s; skipped when `captures/` does not hold the recordings.
+- `config`: `vm_aec.ini` and `state.ini`: defaults, overrides and errors, Banana's channel layout, and the learned state per device pair.
 - `vmremote_load`: finds `VoicemeeterRemote64.dll` through VoiceMeeter's uninstall registry key and resolves its required entry points without logging in. It is skipped when VoiceMeeter is not installed.
 
 After the first run, `build/vm_echo_cancel.sln` opens in Visual Studio. The workflow steps can also run separately:
@@ -62,21 +65,27 @@ Stop it with Ctrl+C or by closing its window; both unregister the callback and f
 
 ## Live echo cancellation
 
-`vm_aec` registers the same callback as `vm_probe` and runs `AecProcessor` with `recommended_aec_settings()` on strip 1, with A1 from the previous cycle as the reference. The processed mono goes to both strip 1 channels; every other channel passes through. Only one client can hold the inserts, so `vm_probe` and `vm_aec` cannot run at the same time. Audio may glitch briefly while the callback registers and unregisters.
+`vm_aec` registers the same callback as `vm_probe` and runs `AecProcessor` with `recommended_aec_settings()` on the configured strip (default strip 1), with the configured bus (default A1) from the previous cycle as the reference. The processed mono goes to both strip channels; every other channel passes through. Only one client can hold the inserts, so `vm_probe` and `vm_aec` cannot run at the same time. Audio may glitch briefly while the callback registers and unregisters.
 
 ```
-build\src\live\Release\vm_aec.exe [--delay-ms N] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]
+build\src\live\Release\vm_aec.exe [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]
+                                  [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]
                                   [--seconds N] [--log FILE] [--strip-channels L,R] [--ref-channels L,R]
                                   [--priority normal|above|high]
 ```
 
-- `--delay-ms` is the echo delay reported to AEC3 (default 44, the reference machine's, from `recommended_aec_settings()`). AEC3 applies it in whole 4 ms blocks, rounding down.
-- The echo delay is measured continuously on a worker thread (GCC-PHAT on 1 s windows, 10–200 ms). After 10 usable windows the log reports the calibrated value next to the configured one and a suggested stream delay: the largest multiple of 4 ms at least one 4 ms block below the lowest delay seen so far. It is applied only when you press `a`. Jumps, such as VoiceMeeter inserting zeros into the mic, are logged with their time and size. While the measured echo delay is less than 1 ms above the stream delay, the status line and the log warn: echo arriving before the stream delay is outside AEC3's filter.
-- Keys: `b` bypass on/off, `a` adopt the suggested delay, `r` reset AEC3, `m` marker, `w` re-arm the watchdog, `q` quit.
+- Settings come from `%APPDATA%\vm-echo-cancel\vm_aec.ini` (or `--config`), written with commented defaults when missing: `[routing] strip` (hardware input 1–3), `[routing] reference` (A1, A2, A3, B1 or B2) and `[aec] stream_delay` (`auto` or a fixed value in ms). `--strip`, `--reference` and `--stream-delay` override them; `--strip-channels` and `--ref-channels` override the insert channels, which otherwise follow VoiceMeeter Banana's layout.
+- The stream delay is the echo delay reported to AEC3, which applies it in whole 4 ms blocks, rounding down. The adaptive filter covers a window from it: 21 blocks (84 ms) by default, so 44–128 ms on the reference machine.
+- The echo delay is measured continuously on a worker thread (GCC-PHAT on 1 s windows, 10–200 ms). After 10 usable windows the log reports the calibrated value and a suggested stream delay: the largest multiple of 4 ms at least one 4 ms block below the lowest delay seen so far. Jumps, such as VoiceMeeter inserting zeros into the mic, are logged with their time and size. While the measured echo delay is less than 1 ms above the stream delay, the status line and the log warn: echo arriving before the stream delay is outside AEC3's filter.
+- `auto` (the default) learns the stream delay per pair of mic and speaker devices, as VoiceMeeter names the strip's and the bus's devices, and keeps it in `%LOCALAPPDATA%\vm-echo-cancel\state.ini` (or `--state`):
+  - First run of a device pair: from 44 ms / 21 blocks, after 10 usable windows the delay goes 12 ms below the lowest echo delay so far, with 24 blocks. After an hour of audio and 100 usable windows, possibly over several runs, it goes one block below the lowest echo delay, with 21 blocks; that window end is kept from then on.
+  - Down one block when the echo delay comes within 1 ms of the stream delay; up one block when the lowest echo delay over the last hour of audio sits three blocks or more above it and the hour holds an upward jump. The filter length follows so that the window's far end stays put; a new length swaps in a rebuilt AEC3 engine, which re-adapts from scratch.
+  - Each change is logged with its reason. A fixed value never changes; `a` adopts the suggestion for the run.
+- Keys: `b` bypass on/off, `a` adopt the suggested delay (fixed delay only), `r` reset AEC3, `m` marker, `w` re-arm the watchdog, `q` quit.
 - Bypass keeps AEC3 adapting and outputs the raw mic delayed by the processed path's latency: `AecProcessor`'s FIFO plus APM's own delay, measured at start-up (814 samples at 48 kHz / 192). Switching therefore never shifts the output in time.
 - The watchdog stops calling `AecProcessor` after 3 over-budget calls within 1 s and outputs the delayed mic until re-armed with `w`.
 - The callback never allocates, locks or waits, and flushes denormals to zero while processing (AEC3 slows down several-fold on a silent reference otherwise).
-- A status line once a second shows the mode, the stream delay against the tracked echo delay, AEC3's ERL/ERLE, IN and OUT call times (min/mean/max/p99.9, calls over 50% and 100% of the block), reference anomalies (an IN without an OUT before it, an OUT without an IN after it), drops and pauses. A summary over the whole run is printed at exit.
+- A status line once a second shows the mode, the stream delay and filter length against the tracked echo delay, AEC3's ERL/ERLE, IN and OUT call times (min/mean/max/p99.9, calls over 50% and 100% of the block), reference anomalies (an IN without an OUT before it, an OUT without an IN after it), drops and pauses. A summary over the whole run is printed at exit.
 - `--record LABEL` writes `<DIR>\<yyyymmdd-hhmmss>_LABEL_{mic,ref,out}.wav` (default `captures\m3`) and a sidecar like `vm_probe`'s, plus a `processing` section: the output delay, every mode and delay change and every marker, with sample positions. The console log goes next to them. The free disk space is logged first.
 - If VoiceMeeter announces another sample rate or block size, a worker builds a new pipeline and the callback swaps it in; blocks with no matching pipeline pass through.
 
