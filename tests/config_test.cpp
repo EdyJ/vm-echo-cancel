@@ -54,7 +54,22 @@ void test_config() {
              !custom.stream_delay_ms && custom.strip == 2,
          "AUTO; other settings keep their value");
 
+  Config log;
+  expect(live::parse_config("[log]\nfolder = D:\\Registros\\Micr\xC3\xB3" "fono\nmax_size_kb = 64\n"
+                            "files = 3\n",
+                            log, error) &&
+             log.log_folder.wstring() == L"D:\\Registros\\Micr\u00F3fono" &&
+             log.log_max_size_kb == 64 && log.log_files == 3,
+         "log folder read as UTF-8, size and files");
+  expect(live::parse_config("[log]\nfolder = %SystemRoot%\\logs\n", log, error) &&
+             log.log_folder.wstring().find(L'%') == std::wstring::npos &&
+             log.log_folder.filename() == "logs",
+         "environment variables expanded in the log folder");
+  expect(config.log_folder.empty() && config.log_max_size_kb == 1024 && config.log_files == 5,
+         "log defaults");
+
   std::printf("rejected:\n");
+  expect(fails_with("[log]\nfiles = 0\n", "files must be"), "0 log files rejected");
   expect(fails_with("[routing]\nstrip = 4\n", "line 2"), "strip 4 rejected");
   expect(fails_with("[routing]\nreference = A4\n", "reference must be"), "A4 rejected");
   expect(fails_with("[aec]\nstream_delay = 501\n", "stream_delay must be"), "501 ms rejected");

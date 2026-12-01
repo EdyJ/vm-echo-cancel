@@ -57,3 +57,23 @@ target_link_libraries(auto_delay_replay PRIVATE vm_aec_core)
 target_compile_definitions(auto_delay_replay PRIVATE VMEC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME auto_delay_replay COMMAND auto_delay_replay)
 set_tests_properties(auto_delay_replay PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(resync_detector resync_detector_test.cpp)
+target_link_libraries(resync_detector PRIVATE vmec_aec)
+add_test(NAME resync_detector COMMAND resync_detector)
+
+add_executable(event_log event_log_test.cpp)
+target_link_libraries(event_log PRIVATE vm_aec_core)
+add_test(NAME event_log COMMAND event_log)
+
+add_executable(connection connection_test.cpp)
+target_link_libraries(connection PRIVATE vm_aec_core)
+add_test(NAME connection COMMAND connection)
+
+add_executable(watchdog_policy watchdog_policy_test.cpp)
+target_link_libraries(watchdog_policy PRIVATE vm_aec_core)
+add_test(NAME watchdog_policy COMMAND watchdog_policy)
+
+add_executable(worker worker_test.cpp)
+target_link_libraries(worker PRIVATE vm_aec_core)
+add_test(NAME worker COMMAND worker)

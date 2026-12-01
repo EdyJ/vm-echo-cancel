@@ -15,6 +15,9 @@ struct Config {
   int strip = 1;                        // hardware input strip processed, 1-3
   std::string reference = "A1";         // bus used as the echo reference
   std::optional<int> stream_delay_ms;   // fixed; unset: auto
+  std::filesystem::path log_folder;     // empty: local_folder() / "logs"
+  int log_max_size_kb = 1024;           // per file, before rotation
+  int log_files = 5;                    // vm_aec.log and its rotated copies
 };
 
 // The commented file vm_aec writes when there is none: every setting at its default.

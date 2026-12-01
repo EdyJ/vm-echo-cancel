@@ -46,7 +46,11 @@ bool login(const T_VBVMR_INTERFACE& api, VoicemeeterInfo& info, std::string& err
     api.VBVMR_Logout();
     return false;
   }
+  read_info(api, info);
+  return true;
+}
 
+void read_info(const T_VBVMR_INTERFACE& api, VoicemeeterInfo& info) {
   info.parameters_ready = false;
   for (int attempt = 0; attempt < kParameterWaitTries && !info.parameters_ready; ++attempt) {
     info.parameters_ready = api.VBVMR_IsParametersDirty() == 1;
@@ -68,7 +72,6 @@ bool login(const T_VBVMR_INTERFACE& api, VoicemeeterInfo& info, std::string& err
     info.patch_insert += (c == 0 ? "" : ", ") +
                          (read == 0 ? std::string(value != 0.0f ? "on" : "off") : "unknown");
   }
-  return true;
 }
 
 std::optional<std::string> parameter_string(const T_VBVMR_INTERFACE& api, const std::string& name) {
