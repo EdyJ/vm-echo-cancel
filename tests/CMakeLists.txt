@@ -69,3 +69,7 @@ add_test(NAME event_log COMMAND event_log)
 add_executable(connection connection_test.cpp)
 target_link_libraries(connection PRIVATE vm_aec_core)
 add_test(NAME connection COMMAND connection)
+
+add_executable(watchdog_policy watchdog_policy_test.cpp)
+target_link_libraries(watchdog_policy PRIVATE vm_aec_core)
+add_test(NAME watchdog_policy COMMAND watchdog_policy)
