@@ -1,5 +1,5 @@
-// read_wav: reads back a stereo float file written by WavWriter, sample for sample, and rejects a
-// 16-bit PCM file.
+// read_wav and WavFileReader: read back a stereo float file written by WavWriter, sample for
+// sample (whole, and in pieces), and reject a 16-bit PCM file.
 
 #include "wav_reader.h"
 #include "wav_writer.h"
@@ -16,6 +16,7 @@ namespace {
 
 constexpr uint32_t kSampleRate = 48000;
 constexpr size_t kFrames = 10007;
+constexpr size_t kPiece = 1000;
 
 float sample(size_t frame, int channel) {
   return static_cast<float>(frame % 997) / 997.0f * (channel == 0 ? 1.0f : -0.5f);
@@ -67,6 +68,28 @@ int main() {
       }
     std::printf("float file: %zu frames, %zu mismatching samples\n", data.frames(), mismatches);
     if (mismatches) pass = false;
+  }
+
+  {
+    vmec::WavFileReader reader;
+    std::vector<float> left(kPiece), right(kPiece);
+    float* const planes[] = {left.data(), right.data()};
+    size_t frames = 0, mismatches = 0;
+    if (!reader.open(float_path, error)) {
+      std::printf("FAIL: %s\n", error.c_str());
+      pass = false;
+    } else {
+      for (size_t n; (n = reader.read(planes, kPiece)) > 0; frames += n)
+        for (size_t i = 0; i < n; ++i) {
+          const float expected[] = {sample(frames + i, 0), sample(frames + i, 1)};
+          if (std::memcmp(&left[i], &expected[0], sizeof(float)) != 0 ||
+              std::memcmp(&right[i], &expected[1], sizeof(float)) != 0)
+            ++mismatches;
+        }
+      std::printf("float file in %zu-frame pieces: %zu frames, %zu mismatching frames\n", kPiece,
+                  frames, mismatches);
+      if (frames != kFrames || mismatches) pass = false;
+    }
   }
 
   {
