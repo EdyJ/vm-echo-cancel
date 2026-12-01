@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace probe {
@@ -11,7 +12,8 @@ namespace probe {
 // The newest seconds of the captured streams (In as mic, Out as ref, Processed as out), placed by
 // engine cycle as CaptureWriter places them: mic[n] and ref[n] come from the same cycle, a block
 // missing from a cycle stays zeros. Preallocated for `seconds` plus kSlackSeconds of
-// `block_frames`-sample cycles; blocks of another size are skipped and counted.
+// `block_frames`-sample cycles at `sample_rate`; blocks of another rate or size are skipped and
+// counted.
 //
 // The callback writes without locks, allocation or waits. One other thread reads: the cycles
 // before the one being written never change again until the ring laps them, which intact() checks
@@ -43,12 +45,22 @@ class ReplayBuffer {
   int block_frames() const { return block_; }
   double seconds() const { return seconds_; }
   uint64_t skipped_blocks() const { return skipped_.load(std::memory_order_relaxed); }
+  // Any thread: whether the latest block was skipped for its format, and that format.
+  bool skipping() const { return skipping_.load(std::memory_order_relaxed); }
+  int skipped_sample_rate() const {
+    return static_cast<int>(skipped_format_.load(std::memory_order_relaxed) >> 32);
+  }
+  int skipped_frames() const {
+    return static_cast<int>(skipped_format_.load(std::memory_order_relaxed) & 0xffffffffu);
+  }
+  // Any thread: why there is no replay while skipping(); empty otherwise.
+  std::string unavailable_reason() const;
 
   // Callback thread: one block of `stream`, the two `channels` of `planes` (zeros for a channel
   // the buffer lacks).
   void write(Stream stream, uint32_t segment, uint64_t cycle, int64_t qpc,
-             float* const* planes, int available, const Probe::Channels& channels, int frames,
-             const HookState& hook);
+             float* const* planes, int available, const Probe::Channels& channels,
+             int sample_rate, int frames, const HookState& hook);
 
   // Reader: the newest complete cycles of the newest segment, at most `seconds` of them.
   Range newest(double seconds) const;
@@ -84,6 +96,8 @@ class ReplayBuffer {
   // complete.
   std::atomic<uint64_t> started_{0};
   std::atomic<uint64_t> skipped_{0};
+  std::atomic<bool> skipping_{false};
+  std::atomic<uint64_t> skipped_format_{0};  // sample rate << 32 | frames
 };
 
 }  // namespace probe

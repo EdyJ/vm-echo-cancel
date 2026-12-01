@@ -142,7 +142,7 @@ void Probe::capture(Stream stream, float* const* planes, int available, const Bl
                     long nnn, uint64_t position, const HookState& hook) {
   if (replay_ != nullptr && view.frames > 0)
     replay_->write(stream, segment_, cycle_, view.entry_qpc, planes, available,
-                   capture_[stream == Stream::Out ? 1 : 0], view.frames, hook);
+                   capture_[stream == Stream::Out ? 1 : 0], view.sample_rate, view.frames, hook);
   if (audio_ == nullptr || view.frames <= 0) return;
   if (view.frames > kMaxBlockFrames) {
     if (stream != Stream::Processed) {

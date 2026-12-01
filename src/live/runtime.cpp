@@ -585,6 +585,10 @@ void Runtime::poll() {
   if (replay_save_.valid() &&
       replay_save_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     report_replay(replay_save_.get());
+  const bool replay_unavailable = replay_->skipping();
+  if (replay_unavailable && !replay_unavailable_)
+    event("replay", "%s", replay_->unavailable_reason().c_str());
+  replay_unavailable_ = replay_unavailable;
   if (recording_failed() && !recording_failure_reported_) {
     recording_failure_reported_ = true;
     event("error", "recording failed; see the messages above");

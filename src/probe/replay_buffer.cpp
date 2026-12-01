@@ -19,11 +19,16 @@ ReplayBuffer::ReplayBuffer(double seconds, int sample_rate, int block_frames)
 
 void ReplayBuffer::write(Stream stream, uint32_t segment, uint64_t cycle, int64_t qpc,
                          float* const* planes, int available, const Probe::Channels& channels,
-                         int frames, const HookState& hook) {
-  if (frames != block_) {
+                         int sample_rate, int frames, const HookState& hook) {
+  if (frames != block_ || sample_rate != sample_rate_) {
     skipped_.fetch_add(1, std::memory_order_relaxed);
+    skipped_format_.store(static_cast<uint64_t>(static_cast<uint32_t>(sample_rate)) << 32 |
+                              static_cast<uint32_t>(frames),
+                          std::memory_order_relaxed);
+    skipping_.store(true, std::memory_order_relaxed);
     return;
   }
+  skipping_.store(false, std::memory_order_relaxed);
   const uint64_t started = started_.load(std::memory_order_relaxed);
   if (started == 0 || segment != segment_ || cycle != cycle_) {
     index_ = started == 0 ? 0 : index_ + 1;
@@ -50,6 +55,13 @@ void ReplayBuffer::write(Stream stream, uint32_t segment, uint64_t cycle, int64_
   if (stream == Stream::In) info.has_in = true;
   if (stream == Stream::Out) info.has_out = true;
   if (stream == Stream::Processed) info.hook = hook;
+}
+
+std::string ReplayBuffer::unavailable_reason() const {
+  if (!skipping()) return {};
+  return "replay unavailable: VoiceMeeter runs " + std::to_string(skipped_sample_rate()) + " Hz / " +
+         std::to_string(skipped_frames()) + "-sample blocks; replay supports " +
+         std::to_string(sample_rate_) + " / " + std::to_string(block_) + " for now";
 }
 
 ReplayBuffer::Range ReplayBuffer::newest(double seconds) const {

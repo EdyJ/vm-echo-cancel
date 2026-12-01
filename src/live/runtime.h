@@ -139,6 +139,7 @@ class Runtime {
   bool recording_failure_reported_ = false;
   std::unique_ptr<Hour> hour_;
   std::future<ReplayResult> replay_save_;  // reads replay_, so declared after it
+  bool replay_unavailable_ = false;        // reported, until the format is back
   bool started_ = false;
   bool stopped_ = false;
 };

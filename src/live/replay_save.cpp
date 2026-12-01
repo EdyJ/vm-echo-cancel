@@ -67,6 +67,8 @@ struct Change {
 ReplayResult save_replay(const probe::ReplayBuffer& buffer, double seconds,
                          const ReplayContext& context) {
   ReplayResult result;
+  result.error = buffer.unavailable_reason();
+  if (!result.error.empty()) return result;
   const probe::ReplayBuffer::Range range = buffer.newest(seconds);
   if (range.size() == 0) {
     result.error = "nothing captured yet";

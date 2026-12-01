@@ -9,6 +9,7 @@
 //   the live output, and the bypass as an unprocessed interval.
 // - aec_harness --live runs on the saved set and writes metrics.
 // - A buffer the callback has lapped after newest() is no longer intact.
+// - 44.1 kHz blocks of 192 samples are skipped, and a save reports why instead of writing files.
 
 #include "clips.h"
 #include "live_aec.h"
@@ -113,8 +114,8 @@ void test_lapped() {
   float* planes[] = {block.data(), block.data()};
   auto feed = [&](int cycles, uint64_t& cycle) {
     for (int i = 0; i < cycles; ++i, ++cycle) {
-      buffer.write(probe::Stream::In, 1, cycle, 0, planes, 2, {0, 1}, kBlock, {});
-      buffer.write(probe::Stream::Out, 1, cycle, 0, planes, 2, {0, 1}, kBlock, {});
+      buffer.write(probe::Stream::In, 1, cycle, 0, planes, 2, {0, 1}, 48000, kBlock, {});
+      buffer.write(probe::Stream::Out, 1, cycle, 0, planes, 2, {0, 1}, 48000, kBlock, {});
     }
   };
   uint64_t cycle = 0;
@@ -123,6 +124,30 @@ void test_lapped() {
   expect(r.size() == 250 && buffer.intact(r.first), "1 s range intact before lapping");
   feed(1250, cycle);  // 5 s: the whole ring
   expect(!buffer.intact(r.first), "a lapped range is not intact");
+}
+
+// 44.1 kHz with 192-sample blocks is skipped, not saved with 48 kHz headers; a save says why.
+void test_other_format() {
+  probe::ReplayBuffer buffer(1.0, 48000, kBlock);
+  std::vector<float> block(kBlock, 0.5f);
+  float* planes[] = {block.data(), block.data()};
+  for (uint64_t cycle = 0; cycle < 300; ++cycle) {
+    buffer.write(probe::Stream::In, 1, cycle, 0, planes, 2, {0, 1}, 44100, kBlock, {});
+    buffer.write(probe::Stream::Out, 1, cycle, 0, planes, 2, {0, 1}, 44100, kBlock, {});
+  }
+  live::ReplayContext context;
+  context.folder = fs::temp_directory_path() / "vmec_replay_format_test";
+  context.base_name = "format";
+  const live::ReplayResult r = live::save_replay(buffer, 1.0, context);
+  std::printf("44.1 kHz: %s\n", r.error.c_str());
+  expect(buffer.skipping() && buffer.skipped_blocks() == 600 && buffer.newest(1.0).size() == 0,
+         "44.1 kHz blocks skipped");
+  expect(!r.ok && r.error == "replay unavailable: VoiceMeeter runs 44100 Hz / 192-sample blocks; "
+                             "replay supports 48000 / 192 for now",
+         "the save gives the reason");
+  expect(!fs::exists(context.folder), "nothing written");
+  buffer.write(probe::Stream::In, 2, 0, 0, planes, 2, {0, 1}, 48000, kBlock, {});
+  expect(!buffer.skipping() && buffer.unavailable_reason().empty(), "48 kHz again: available");
 }
 
 }  // namespace
@@ -217,6 +242,7 @@ int main() {
          "aec_harness --live runs on the replay (exit code " + std::to_string(code) + ")");
 
   test_lapped();
+  test_other_format();
   fs::remove_all(folder);
   if (!g_ok) return 1;
   std::printf("PASS\n");
