@@ -47,3 +47,7 @@ add_test(NAME live_callback COMMAND live_callback)
 add_executable(auto_delay auto_delay_test.cpp)
 target_link_libraries(auto_delay PRIVATE vm_aec_core)
 add_test(NAME auto_delay COMMAND auto_delay)
+
+add_executable(config config_test.cpp)
+target_link_libraries(config PRIVATE vm_aec_core)
+add_test(NAME config COMMAND config)
