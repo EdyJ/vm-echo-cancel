@@ -7,15 +7,19 @@
 //   through save() and load(); put() replaces a pair and keeps the 16 most recent;
 // - state.ini with the reference machine's device names, "Micrófono (Logi C270 HD WebCam)" and
 //   "Altavoces (USB Audio 2.0)": written as UTF-8 and read back byte for byte; a pair with an
-//   empty device name is neither stored nor found.
+//   empty device name is neither stored nor found;
+// - store() leaves state.ini untouched while a learned state is unchanged, also after a reload,
+//   and writes it when the delay moves.
 
 #include "config.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -198,6 +202,37 @@ void test_state_utf8() {
          "a pair with an empty device name is not stored");
 }
 
+// store() with an unchanged learned state, also after a reload (the file rounds lowest_ms), leaves
+// the file's last-write time alone; a new delay writes it.
+void test_store_unchanged() {
+  const DevicePair pair{"Micr\xC3\xB3" "fono (Logi C270 HD WebCam)", "Altavoces (USB Audio 2.0)"};
+  DelayState s;
+  s.stage = DelayState::Stage::Learned;
+  s.stream_delay_ms = 44;
+  s.far_end_ms = 128;
+  s.lowest_ms = 50.63;
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "vmec_state_store_test.ini";
+  std::filesystem::remove(path);
+  std::string error;
+  live::StateFile file;
+  expect(file.store(path, pair, s, "2026-12-01 12:00:00", error) && std::filesystem::exists(path),
+         "first store writes the file: " + error);
+  const auto written = std::filesystem::last_write_time(path);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  for (int i = 0; i < 3; ++i) file.store(path, pair, s, "2026-12-01 12:05:00", error);
+  live::StateFile reloaded;
+  reloaded.load(path, error);
+  reloaded.store(path, pair, s, "2026-12-01 12:10:00", error);
+  expect(std::filesystem::last_write_time(path) == written,
+         "unchanged learned state: file untouched, also after a reload");
+  s.stream_delay_ms = 40;
+  expect(reloaded.store(path, pair, s, "2026-12-01 12:15:00", error) &&
+             std::filesystem::last_write_time(path) != written,
+         "a new delay writes the file");
+  std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int main() {
@@ -206,6 +241,7 @@ int main() {
   test_load_creates();
   test_state();
   test_state_utf8();
+  test_store_unchanged();
   if (!g_ok) return 1;
   std::printf("PASS\n");
   return 0;
