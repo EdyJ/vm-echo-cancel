@@ -76,6 +76,18 @@ std::filesystem::path known_folder(REFKNOWNFOLDERID id) {
   return result;
 }
 
+// A UTF-8 folder setting with environment variables expanded; empty stays empty.
+std::filesystem::path folder_path(const std::string& value) {
+  if (value.empty()) return {};
+  const std::wstring wide = std::filesystem::u8path(value).wstring();
+  const DWORD n = ExpandEnvironmentStringsW(wide.c_str(), nullptr, 0);
+  if (n == 0) return std::filesystem::u8path(value);
+  std::wstring expanded(n, L'\0');
+  ExpandEnvironmentStringsW(wide.c_str(), expanded.data(), n);
+  expanded.resize(n - 1);
+  return std::filesystem::path(expanded);
+}
+
 const char* stage_key(DelayState::Stage stage) { return stage_name(stage); }
 
 bool parse_stage(const std::string& text, DelayState::Stage& stage) {
@@ -104,7 +116,15 @@ const char* const kDefaultConfigText =
     "[aec]\n"
     "; Echo delay reported to the echo canceller: auto, or a fixed value in ms.\n"
     "; auto learns it for each pair of mic and speaker devices and keeps it in state.ini.\n"
-    "stream_delay = auto\n";
+    "stream_delay = auto\n"
+    "\n"
+    "[log]\n"
+    "; Folder of the event log, vm_aec.log. Empty: %LOCALAPPDATA%\\vm-echo-cancel\\logs.\n"
+    "; Environment variables such as %USERPROFILE% are expanded.\n"
+    "folder =\n"
+    "; Size in KB at which the log moves to vm_aec.1.log, and how many files to keep.\n"
+    "max_size_kb = 1024\n"
+    "files = 5\n";
 
 bool parse_config(const std::string& text, Config& config, std::string& error) {
   std::vector<vmec::IniEntry> entries;
@@ -131,6 +151,18 @@ bool parse_config(const std::string& text, Config& config, std::string& error) {
         config.stream_delay_ms = ms;
       } else {
         error = where + "stream_delay must be auto or 0-" + std::to_string(kMaxStreamDelayMs);
+        return false;
+      }
+    } else if (name == "log.folder") {
+      config.log_folder = folder_path(e.value);
+    } else if (name == "log.max_size_kb") {
+      if (!parse_int(e.value, 16, 102400, config.log_max_size_kb)) {
+        error = where + "max_size_kb must be 16-102400";
+        return false;
+      }
+    } else if (name == "log.files") {
+      if (!parse_int(e.value, 1, 20, config.log_files)) {
+        error = where + "files must be 1-20";
         return false;
       }
     } else {
