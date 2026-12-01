@@ -61,7 +61,7 @@ bool write_text(const std::filesystem::path& path, const std::string& text, std:
   out << text;
   out.close();
   if (!out) {
-    error = "cannot write " + path.string();
+    error = "cannot write " + path.u8string();
     return false;
   }
   return true;
@@ -150,11 +150,11 @@ bool load_config(const std::filesystem::path& path, Config& config, bool& create
     created = true;
   }
   if (!read_text(path, text)) {
-    error = "cannot read " + path.string();
+    error = "cannot read " + path.u8string();
     return false;
   }
   if (!parse_config(text, config, error)) {
-    error = path.string() + ", " + error;
+    error = path.u8string() + ", " + error;
     return false;
   }
   return true;
@@ -193,11 +193,11 @@ bool StateFile::load(const std::filesystem::path& path, std::string& error) {
   std::string text;
   if (!std::filesystem::exists(path)) return true;
   if (!read_text(path, text)) {
-    error = "cannot read " + path.string();
+    error = "cannot read " + path.u8string();
     return false;
   }
   if (!parse(text, error)) {
-    error = path.string() + ", " + error;
+    error = path.u8string() + ", " + error;
     return false;
   }
   return true;
@@ -272,19 +272,21 @@ bool StateFile::save(const std::filesystem::path& path, std::string& error) cons
   if (!write_text(temporary, text(), error)) return false;
   if (!MoveFileExW(temporary.c_str(), path.c_str(),
                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    error = "cannot replace " + path.string() + " (" + std::to_string(GetLastError()) + ")";
+    error = "cannot replace " + path.u8string() + " (" + std::to_string(GetLastError()) + ")";
     return false;
   }
   return true;
 }
 
 std::optional<DelayState> StateFile::find(const DevicePair& pair) const {
+  if (!pair.complete()) return std::nullopt;
   for (const Entry& e : entries_)
     if (e.pair == pair) return e.state;
   return std::nullopt;
 }
 
 void StateFile::put(const DevicePair& pair, const DelayState& state, const std::string& updated) {
+  if (!pair.complete()) return;
   auto it = std::find_if(entries_.begin(), entries_.end(),
                          [&](const Entry& e) { return e.pair == pair; });
   if (it != entries_.end()) entries_.erase(it);

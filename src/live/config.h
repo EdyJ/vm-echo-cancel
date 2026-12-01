@@ -42,16 +42,19 @@ std::filesystem::path roaming_folder();
 std::filesystem::path local_folder();
 
 // The mic and speaker devices a learned delay belongs to: the strip's and the reference bus's
-// devices as VoiceMeeter names them.
+// devices as VoiceMeeter names them, in UTF-8. An empty name is a strip or bus without a device,
+// or a name VoiceMeeter did not return.
 struct DevicePair {
   std::string strip_device;
   std::string reference_device;
   bool operator==(const DevicePair& other) const {
     return strip_device == other.strip_device && reference_device == other.reference_device;
   }
+  // Both names known: a delay can be learned for the pair.
+  bool complete() const { return !strip_device.empty() && !reference_device.empty(); }
 };
 
-// state.ini: the learned delay per device pair, written by vm_aec.
+// state.ini: the learned delay per device pair, written by vm_aec as UTF-8.
 class StateFile {
  public:
   static constexpr size_t kMaxPairs = 16;
@@ -65,7 +68,7 @@ class StateFile {
 
   std::optional<DelayState> find(const DevicePair& pair) const;
   // Stores `state` for `pair` as of `updated` (local "yyyy-mm-dd hh:mm:ss"); keeps the kMaxPairs
-  // most recently updated pairs.
+  // most recently updated pairs. An incomplete pair is not stored.
   void put(const DevicePair& pair, const DelayState& state, const std::string& updated);
   size_t size() const { return entries_.size(); }
 

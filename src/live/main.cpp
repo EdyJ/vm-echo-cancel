@@ -250,8 +250,9 @@ class Worker {
     return view_;
   }
 
-  // Any thread: learn from `state` on, for another device pair or at the start.
-  void use_state(const live::DelayState& state) {
+  // Any thread: learn from `state` on, for another device pair or at the start; nullopt: stop
+  // learning and leave LiveAec's delay and filter length to the caller.
+  void use_state(const std::optional<live::DelayState>& state) {
     std::lock_guard<std::mutex> lock(mutex_);
     pending_state_ = state;
     auto_state_ = state;
@@ -282,13 +283,17 @@ class Worker {
   }
 
   void take_pending_state() {
-    std::optional<live::DelayState> state;
+    std::optional<std::optional<live::DelayState>> state;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       state = std::exchange(pending_state_, std::nullopt);
     }
     if (!state) return;
-    auto_ = std::make_unique<live::AutoDelay>(*state);
+    if (!*state) {
+      auto_.reset();
+      return;
+    }
+    auto_ = std::make_unique<live::AutoDelay>(**state);
     if (tracker_ != nullptr) auto_->follow(*tracker_);
     live_.set_aec_config(auto_->stream_delay_ms(), auto_->filter_blocks());
   }
@@ -344,7 +349,7 @@ class Worker {
 
   std::mutex mutex_;
   TrackerView view_;
-  std::optional<live::DelayState> pending_state_;
+  std::optional<std::optional<live::DelayState>> pending_state_;
   std::optional<live::DelayState> auto_state_;
   std::vector<live::AutoDelay::Change> changes_;
 };
@@ -358,21 +363,25 @@ std::string local_time_text() {
   return text;
 }
 
-// The strip's and the reference bus's devices as VoiceMeeter names them.
+// The strip's and the reference bus's devices as VoiceMeeter names them; empty when it returns none.
 live::DevicePair device_pair(const T_VBVMR_INTERFACE& api, const live::Config& config) {
   live::DevicePair pair;
   pair.strip_device =
       probe::parameter_string(api, "Strip[" + std::to_string(config.strip - 1) + "].device.name")
-          .value_or("(unknown)");
+          .value_or("");
   if (live::bus_is_physical(config.reference))
     pair.reference_device =
         probe::parameter_string(api,
                                 "Bus[" + std::to_string(live::bus_index(config.reference)) +
                                     "].device.name")
-            .value_or("(unknown)");
+            .value_or("");
   else
     pair.reference_device = "(virtual bus " + config.reference + ")";
   return pair;
+}
+
+std::string device_text(const std::string& name) {
+  return name.empty() ? "(none)" : "\"" + name + "\"";
 }
 
 std::string blocks_text(int delay_ms, int blocks) {
@@ -470,7 +479,7 @@ int main(int argc, char** argv) {
 
   log("settings: %s%s; strip %d (input insert %d,%d), reference %s (output insert %d,%d), stream "
       "delay %s\n",
-      options.config_file.string().c_str(), config_created ? " (written with the defaults)" : "",
+      options.config_file.u8string().c_str(), config_created ? " (written with the defaults)" : "",
       settings.strip, strip[0], strip[1], settings.reference.c_str(), ref[0], ref[1],
       auto_delay ? "auto" : (std::to_string(*settings.stream_delay_ms) + " ms").c_str());
 
@@ -519,20 +528,22 @@ int main(int argc, char** argv) {
       bad += ".bad";
       std::error_code ec;
       std::filesystem::rename(options.state_file, bad, ec);
-      log("state: %s; kept as %s, learning from scratch\n", error.c_str(), bad.string().c_str());
+      log("state: %s; kept as %s, learning from scratch\n", error.c_str(), bad.u8string().c_str());
     }
     pair = device_pair(api, settings);
     delay_state = state_file.find(pair).value_or(seed);
   }
-  auto describe_state = [&](const live::DelayState& s) {
+  // A pair without both device names runs on the seed and learns nothing.
+  auto describe_pair = [&](const live::DelayState& s) {
     const live::AutoDelay controller(s);
-    return blocks_text(controller.stream_delay_ms(), controller.filter_blocks()) + ", " +
-           live::stage_name(s.stage);
+    const std::string delay = blocks_text(controller.stream_delay_ms(), controller.filter_blocks());
+    return "strip device " + device_text(pair.strip_device) + ", reference device " +
+           device_text(pair.reference_device) + ": " + delay + ", " +
+           (pair.complete() ? live::stage_name(s.stage) : "not learned without both devices");
   };
   if (auto_delay)
-    log("auto delay for strip device \"%s\", reference device \"%s\": %s (%s)\n",
-        pair.strip_device.c_str(), pair.reference_device.c_str(),
-        describe_state(delay_state).c_str(), options.state_file.string().c_str());
+    log("auto delay for %s (%s)\n", describe_pair(delay_state).c_str(),
+        options.state_file.u8string().c_str());
 
   // Everything the callback touches is built before registration.
   live::LiveConfig config;
@@ -573,18 +584,19 @@ int main(int argc, char** argv) {
   }
 
   Worker worker(live, options.calibrate);
-  if (auto_delay) worker.use_state(delay_state);
+  if (auto_delay && pair.complete()) worker.use_state(delay_state);
   worker.start();
   probe::install_console_handler();
 
   auto save_state = [&](double t) {
-    if (!auto_delay) return;
+    if (!auto_delay || !pair.complete()) return;
     if (const auto s = worker.auto_state()) state_file.put(pair, *s, local_time_text());
     if (!state_file.save(options.state_file, error))
       log("[%8.3f] state: %s\n", t, error.c_str());
   };
   auto delay_mode = [&]() -> std::string {
     if (!auto_delay) return "fixed";
+    if (!pair.complete()) return "auto, not learning";
     const auto s = worker.auto_state();
     return s && s->stage != live::DelayState::Stage::Learned
                ? std::string("auto, ") + live::stage_name(s->stage)
@@ -691,9 +703,14 @@ int main(int argc, char** argv) {
         save_state(now);
         pair = devices;
         const live::DelayState s = state_file.find(pair).value_or(seed);
-        worker.use_state(s);
-        log("[%8.3f] devices changed: strip device \"%s\", reference device \"%s\": %s\n", now,
-            pair.strip_device.c_str(), pair.reference_device.c_str(), describe_state(s).c_str());
+        if (pair.complete()) {
+          worker.use_state(s);
+        } else {
+          worker.use_state(std::nullopt);
+          const live::AutoDelay controller(s);
+          live.set_aec_config(controller.stream_delay_ms(), controller.filter_blocks());
+        }
+        log("[%8.3f] devices changed: %s\n", now, describe_pair(s).c_str());
       }
     }
     bool delay_changed = false;

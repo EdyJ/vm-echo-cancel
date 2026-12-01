@@ -4,12 +4,17 @@
 // - Banana's channel layout for strips and buses;
 // - load_config() writes the default file when there is none;
 // - state.ini: two device pairs with non-ASCII names and an '=' in a name, every field, round trip
-//   through save() and load(); put() replaces a pair and keeps the 16 most recent.
+//   through save() and load(); put() replaces a pair and keeps the 16 most recent;
+// - state.ini with the reference machine's device names, "Micrófono (Logi C270 HD WebCam)" and
+//   "Altavoces (USB Audio 2.0)": written as UTF-8 and read back byte for byte; a pair with an
+//   empty device name is neither stored nor found.
 
 #include "config.h"
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -135,6 +140,49 @@ void test_state() {
          "invalid stage rejected");
 }
 
+void test_state_utf8() {
+  // The reference machine's names, as VoiceMeeter returns them, in UTF-8.
+  const DevicePair pair{"Micr\xC3\xB3" "fono (Logi C270 HD WebCam)", "Altavoces (USB Audio 2.0)"};
+  DelayState s;
+  s.stage = DelayState::Stage::Settling;
+  s.stream_delay_ms = 48;
+  s.far_end_ms = 144;
+  s.stage_seconds = 600.0;
+  s.stage_windows = 40;
+  s.lowest_ms = 63.4;
+
+  live::StateFile file;
+  file.put(pair, s, "2026-12-01 12:00:00");
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "vmec_state_utf8_test.ini";
+  std::string error;
+  expect(file.save(path, error), "save: " + error);
+  std::string bytes;
+  {
+    std::ifstream in(path, std::ios::binary);
+    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  expect(bytes.find("strip_device = Micr\xC3\xB3" "fono (Logi C270 HD WebCam)\n") !=
+                 std::string::npos &&
+             bytes.find("reference_device = Altavoces (USB Audio 2.0)\n") != std::string::npos,
+         "names written as UTF-8 bytes");
+  live::StateFile read;
+  expect(read.load(path, error) && read.size() == 1, "load: " + error);
+  const auto r = read.find(pair);
+  expect(r && r->stage == DelayState::Stage::Settling && r->stream_delay_ms == 48 &&
+             r->far_end_ms == 144 && r->stage_seconds == 600.0 && r->stage_windows == 40 &&
+             r->lowest_ms && *r->lowest_ms == 63.4,
+         "Micr\xC3\xB3" "fono / Altavoces pair round trip");
+  expect(read.text() == file.text(), "the file reads back to the same text");
+  std::filesystem::remove(path);
+
+  live::StateFile empty;
+  empty.put({"", "Altavoces (USB Audio 2.0)"}, s, "t");
+  empty.put({"Micr\xC3\xB3" "fono (Logi C270 HD WebCam)", ""}, s, "t");
+  expect(empty.size() == 0 && !empty.find({"", "Altavoces (USB Audio 2.0)"}),
+         "a pair with an empty device name is not stored");
+}
+
 }  // namespace
 
 int main() {
@@ -142,6 +190,7 @@ int main() {
   test_channels();
   test_load_creates();
   test_state();
+  test_state_utf8();
   if (!g_ok) return 1;
   std::printf("PASS\n");
   return 0;
