@@ -28,7 +28,10 @@ const char* reason_name(AutoDelay::Reason reason) {
 }
 
 AutoDelay::AutoDelay(const DelayState& state, const Options& options)
-    : options_(options), state_(state) {}
+    : options_(options), state_(state) {
+  if (state_.stage == DelayState::Stage::Learned)
+    state_.far_end_ms = std::max(state_.far_end_ms, options_.min_far_end_ms);
+}
 
 int reach_blocks(int far_end_ms, int delay_ms) {
   constexpr int kBlockMs = 4;  // AEC3's block
@@ -112,8 +115,9 @@ std::optional<AutoDelay::Change> AutoDelay::add_window(double seconds, bool acce
     state_.stage_seconds = 0.0;
     state_.stage_windows = 0;
     const int settled = whole_blocks_below(*state_.lowest_ms - options_.settle_margin_ms);
-    return move_to(Reason::Settled, settled, settled + options_.step_ms * options_.default_blocks,
-                   *state_.lowest_ms);
+    const int far_end = std::max(settled + options_.step_ms * options_.default_blocks,
+                                 options_.min_far_end_ms);
+    return move_to(Reason::Settled, settled, far_end, *state_.lowest_ms);
   }
 
   if (!level) return std::nullopt;
