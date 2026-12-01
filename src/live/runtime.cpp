@@ -222,8 +222,16 @@ bool Runtime::start(std::string& error) {
         blocks_text(live_->stream_delay_ms(), live_->filter_blocks()).c_str(),
         live_->latency_samples() + live_->engine_delay_samples(), live_->latency_samples(),
         live_->engine_delay_samples());
+  replay_ = std::make_unique<probe::ReplayBuffer>(s.replay_seconds, 48000, 192);
+  replay_folder_ = s.replay_folder.empty() ? local_folder() / "replays" : s.replay_folder;
+  event("config", "replay buffer: the last %d s in memory (%.0f MB); s saves it to %s",
+        s.replay_seconds,
+        (s.replay_seconds + probe::ReplayBuffer::kSlackSeconds) * 48000.0 * probe::kStreams *
+            probe::kCaptureChannels * sizeof(float) / 1e6,
+        replay_folder_.u8string().c_str());
   probe_ = std::make_unique<probe::Probe>(options_.record, options_.strip, options_.ref,
                                           live_.get(), kAudioSlots);
+  probe_->set_replay(replay_.get());
   worker_ = std::make_unique<Worker>(*live_, options_.calibrate);
   worker_->start();
 
@@ -575,6 +583,13 @@ void Runtime::poll() {
     if (next_status_ < now) next_status_ = now + kStatusSeconds;
     status_tick(now);
   }
+  if (replay_save_.valid() &&
+      replay_save_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    report_replay(replay_save_.get());
+  const bool replay_unavailable = replay_->skipping();
+  if (replay_unavailable && !replay_unavailable_)
+    event("replay", "%s", replay_->unavailable_reason().c_str());
+  replay_unavailable_ = replay_unavailable;
   if (recording_failed() && !recording_failure_reported_) {
     recording_failure_reported_ = true;
     event("error", "recording failed; see the messages above");
@@ -615,9 +630,54 @@ void Runtime::rearm_watchdog() {
   event("watchdog", "re-armed by hand");
 }
 
+void Runtime::save_replay() {
+  if (replay_save_.valid()) {
+    say("a replay save is already running");
+    return;
+  }
+  ReplayContext context;
+  context.folder = replay_folder_;
+  context.base_name = probe::local_timestamp() + "_replay";
+  context.in_channels = options_.strip;
+  context.out_channels = options_.ref;
+  context.voicemeeter_type = vm_.type_name;
+  context.voicemeeter_version = vm_.version;
+  context.remote_dll = library_.dll_path().u8string();
+  context.remote_dll_version = dll_version_;
+  context.patch_insert = vm_.patch_insert;
+  context.stream_delay_mode = delay_mode();
+  context.stream_delay_ms = live_->stream_delay_ms();
+  context.filter_blocks = live_->filter_blocks();
+  context.aec_stats = live_->aec_stats();
+  const TrackerView view = worker_->view();
+  context.echo_level_ms = view.level;
+  context.echo_min_ms = view.min;
+  context.echo_max_ms = view.max;
+  const double seconds = options_.settings.replay_seconds;
+  event("replay", "saving the last %.0f s to %s", seconds,
+        (replay_folder_ / context.base_name).u8string().c_str());
+  const probe::ReplayBuffer* buffer = replay_.get();
+  replay_save_ = std::async(std::launch::async, [buffer, seconds, context] {
+    return live::save_replay(*buffer, seconds, context);
+  });
+}
+
+void Runtime::report_replay(ReplayResult r) {
+  if (!r.ok) {
+    event("error", "replay not saved: %s", r.error.c_str());
+    return;
+  }
+  event("replay", "saved %s: %.1f s%s, %d resyncs, %d anomalies, %d pauses; aec_harness "
+        "--captures \"%s\" --manifest \"%s\" --live",
+        r.sidecar.u8string().c_str(), r.seconds,
+        r.intact ? "" : " (incomplete: overwritten while saving)", r.resyncs, r.anomalies,
+        r.pauses, replay_folder_.u8string().c_str(), r.manifest.u8string().c_str());
+}
+
 void Runtime::stop() {
   if (!started_ || stopped_) return;
   stopped_ = true;
+  if (replay_save_.valid()) report_replay(replay_save_.get());
   std::vector<Connection::Event> connection_events;
   connection_->close(&connection_events);
   for (const Connection::Event& e : connection_events) event(e.kind.c_str(), "%s", e.text.c_str());

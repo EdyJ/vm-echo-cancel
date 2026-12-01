@@ -9,6 +9,8 @@
 
 namespace probe {
 
+class ReplayBuffer;
+
 // In and Out: the read buffers of the input and output inserts. Processed: the input insert's
 // write buffers after the block hook, recorded only when there is one.
 enum class Stream : uint8_t { In = 0, Out = 1, Processed = 2 };
@@ -104,6 +106,9 @@ class Probe {
 
   static long __stdcall callback(void* user, long command, void* data, long nnn);
 
+  // Before registration: the captured streams also go to `replay`, recording or not.
+  void set_replay(ReplayBuffer* replay) { replay_ = replay; }
+
   vmec::SpscRing<Event>& events() { return events_; }
   vmec::SpscRing<AudioBlock>* audio() { return audio_.get(); }
   bool has_hook() const { return hook_ != nullptr; }
@@ -123,6 +128,7 @@ class Probe {
   std::unique_ptr<vmec::SpscRing<AudioBlock>> audio_;
   const Channels capture_[2];  // indexed by Stream In and Out
   BlockHook* const hook_;
+  ReplayBuffer* replay_ = nullptr;
 
   // Callback thread only.
   uint32_t segment_ = 0;

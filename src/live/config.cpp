@@ -118,6 +118,12 @@ const char* const kDefaultConfigText =
     "; auto learns it for each pair of mic and speaker devices and keeps it in state.ini.\n"
     "stream_delay = auto\n"
     "\n"
+    "[replay]\n"
+    "; Seconds of mic, reference and output kept in memory; s saves them for aec_harness --live.\n"
+    "seconds = 60\n"
+    "; Folder for the saved replays. Empty: %LOCALAPPDATA%\\vm-echo-cancel\\replays.\n"
+    "folder =\n"
+    "\n"
     "[log]\n"
     "; Folder of the event log, vm_aec.log. Empty: %LOCALAPPDATA%\\vm-echo-cancel\\logs.\n"
     "; Environment variables such as %USERPROFILE% are expanded.\n"
@@ -153,6 +159,13 @@ bool parse_config(const std::string& text, Config& config, std::string& error) {
         error = where + "stream_delay must be auto or 0-" + std::to_string(kMaxStreamDelayMs);
         return false;
       }
+    } else if (name == "replay.seconds") {
+      if (!parse_int(e.value, 10, 600, config.replay_seconds)) {
+        error = where + "seconds must be 10-600";
+        return false;
+      }
+    } else if (name == "replay.folder") {
+      config.replay_folder = folder_path(e.value);
     } else if (name == "log.folder") {
       config.log_folder = folder_path(e.value);
     } else if (name == "log.max_size_kb") {

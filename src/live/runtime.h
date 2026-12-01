@@ -6,6 +6,8 @@
 #include "event_log.h"
 #include "live_aec.h"
 #include "probe.h"
+#include "replay_buffer.h"
+#include "replay_save.h"
 #include "session.h"
 #include "timing.h"
 #include "vmremote.h"
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -69,6 +72,8 @@ class Runtime {
   void reset_aec();
   void add_marker();
   void rearm_watchdog();
+  // Saves the replay buffer on a thread of its own; poll() logs the result.
+  void save_replay();
 
  private:
   struct Hour;
@@ -84,6 +89,7 @@ class Runtime {
   void check_tracker();
   void status_tick(double now);
   void log_summary(double now);
+  void report_replay(ReplayResult result);
   std::string delay_mode();
   std::string describe_pair(const DelayState& state) const;
   double last_callback_seconds() const;
@@ -98,6 +104,8 @@ class Runtime {
   bool auto_delay_ = true;
 
   std::unique_ptr<LiveAec> live_;
+  std::unique_ptr<probe::ReplayBuffer> replay_;
+  std::filesystem::path replay_folder_;
   std::unique_ptr<probe::Probe> probe_;
   std::unique_ptr<Worker> worker_;
   std::unique_ptr<Connection> connection_;
@@ -130,6 +138,8 @@ class Runtime {
   double next_status_ = 0.0;
   bool recording_failure_reported_ = false;
   std::unique_ptr<Hour> hour_;
+  std::future<ReplayResult> replay_save_;  // reads replay_, so declared after it
+  bool replay_unavailable_ = false;        // reported, until the format is back
   bool started_ = false;
   bool stopped_ = false;
 };

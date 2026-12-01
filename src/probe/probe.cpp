@@ -1,5 +1,7 @@
 #include "probe.h"
 
+#include "replay_buffer.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -138,6 +140,9 @@ void Probe::on_buffer(long command, void* data, long nnn, int64_t qpc) {
 
 void Probe::capture(Stream stream, float* const* planes, int available, const BlockView& view,
                     long nnn, uint64_t position, const HookState& hook) {
+  if (replay_ != nullptr && view.frames > 0)
+    replay_->write(stream, segment_, cycle_, view.entry_qpc, planes, available,
+                   capture_[stream == Stream::Out ? 1 : 0], view.sample_rate, view.frames, hook);
   if (audio_ == nullptr || view.frames <= 0) return;
   if (view.frames > kMaxBlockFrames) {
     if (stream != Stream::Processed) {
