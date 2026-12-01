@@ -87,8 +87,14 @@ class LiveAec : public probe::BlockHook {
   // Any thread.
   void set_bypass(bool bypass) { bypass_.store(bypass, std::memory_order_relaxed); }
   bool bypass() const { return bypass_.load(std::memory_order_relaxed); }
-  void set_stream_delay_ms(int delay_ms) { stream_delay_ms_.store(delay_ms, std::memory_order_relaxed); }
-  int stream_delay_ms() const { return stream_delay_ms_.load(std::memory_order_relaxed); }
+  // A new filter length swaps in a rebuilt AEC3 engine (AecProcessor::reconfigure()); a new
+  // stream delay alone keeps the engine.
+  void set_aec_config(int stream_delay_ms, int filter_blocks) {
+    aec_config_.store(pack(stream_delay_ms, filter_blocks), std::memory_order_relaxed);
+  }
+  void set_stream_delay_ms(int delay_ms) { set_aec_config(delay_ms, filter_blocks()); }
+  int stream_delay_ms() const { return delay_of(aec_config_.load(std::memory_order_relaxed)); }
+  int filter_blocks() const { return blocks_of(aec_config_.load(std::memory_order_relaxed)); }
   void request_reset() { reset_requests_.fetch_add(1, std::memory_order_relaxed); }
   void rearm_watchdog() { rearm_requests_.fetch_add(1, std::memory_order_relaxed); }
   void add_marker() { markers_.fetch_add(1, std::memory_order_relaxed); }
@@ -106,6 +112,13 @@ class LiveAec : public probe::BlockHook {
  private:
   struct Pipeline;
 
+  static uint64_t pack(int delay_ms, int blocks) {
+    return static_cast<uint64_t>(static_cast<uint32_t>(delay_ms)) << 32 |
+           static_cast<uint32_t>(blocks);
+  }
+  static int delay_of(uint64_t packed) { return static_cast<int>(packed >> 32); }
+  static int blocks_of(uint64_t packed) { return static_cast<int>(packed & 0xffffffffu); }
+
   Pipeline* build(int sample_rate, int block_samples, uint32_t id) const;
   void take_pending();
   void publish_counters();
@@ -114,7 +127,7 @@ class LiveAec : public probe::BlockHook {
   int64_t qpc_frequency_ = 0;
 
   std::atomic<bool> bypass_;
-  std::atomic<int> stream_delay_ms_;
+  std::atomic<uint64_t> aec_config_;  // stream delay ms << 32 | filter blocks
   std::atomic<uint64_t> reset_requests_{0};
   std::atomic<uint64_t> rearm_requests_{0};
   std::atomic<uint32_t> markers_{0};

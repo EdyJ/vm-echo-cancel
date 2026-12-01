@@ -4,6 +4,7 @@
 #include "vmremote.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace probe {
@@ -22,6 +23,10 @@ struct VoicemeeterInfo {
 // return defaults) and reads the type, version and strip 1's Patch Insert. On failure logs out and
 // sets `error`.
 bool login(const T_VBVMR_INTERFACE& api, VoicemeeterInfo& info, std::string& error);
+
+// A string parameter such as "Strip[0].device.name", in UTF-8 without surrounding blanks; nullopt
+// if VoiceMeeter does not return it.
+std::optional<std::string> parameter_string(const T_VBVMR_INTERFACE& api, const std::string& name);
 
 // Ctrl+C, Ctrl+Break and closing the console set stop_requested(). On console close, logoff or
 // shutdown Windows ends the process when the handler returns, so the handler waits up to 4 s for

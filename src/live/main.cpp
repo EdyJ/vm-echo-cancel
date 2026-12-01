@@ -1,8 +1,11 @@
 // vm_aec: live echo cancellation in VoiceMeeter's callback. Runs AecProcessor on the mic strip with
-// the reference bus as the echo reference, tracks the echo delay, reports status once a second and
+// the reference bus as the echo reference, as vm_aec.ini sets them, tracks the echo delay and
+// learns the stream delay from it (auto) or keeps a fixed one, reports status once a second and
 // optionally records mic, reference and output.
 
+#include "auto_delay.h"
 #include "capture_writer.h"
+#include "config.h"
 #include "delay_tracker.h"
 #include "live_aec.h"
 #include "probe.h"
@@ -41,35 +44,48 @@ constexpr size_t kAudioSlots = 2048;
 constexpr int kRecordedStreams = 3;
 
 const char* const kUsage =
-    "usage: vm_aec [--delay-ms N] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]\n"
+    "usage: vm_aec [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]\n"
+    "              [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]\n"
     "              [--seconds N] [--log FILE] [--strip-channels L,R] [--ref-channels L,R]\n"
     "              [--priority normal|above|high]\n"
-    "  --delay-ms N          echo delay reported to AEC3 (default 44, from recommended_aec_settings())\n"
-    "  --no-calibrate        do not measure the echo delay\n"
+    "  --config FILE         settings (default %APPDATA%\\vm-echo-cancel\\vm_aec.ini, written with\n"
+    "                        the defaults when missing); the options below override them\n"
+    "  --state FILE          learned stream delays (default\n"
+    "                        %LOCALAPPDATA%\\vm-echo-cancel\\state.ini)\n"
+    "  --stream-delay V      auto, or a fixed echo delay in ms reported to AEC3\n"
+    "  --strip N             hardware input strip processed, 1-3\n"
+    "  --reference BUS       reference bus: A1, A2, A3, B1 or B2\n"
+    "  --no-calibrate        do not measure the echo delay; needs a fixed stream delay\n"
     "  --bypass              start in bypass\n"
     "  --record LABEL        record DIR/<yyyymmdd-hhmmss>_LABEL_{mic,ref,out}.wav + .json\n"
     "  --out DIR             recording folder (default: captures\\m3)\n"
     "  --seconds N           stop after N seconds (default: run until q or Ctrl+C)\n"
     "  --log FILE            also write the console log to FILE (default with --record:\n"
     "                        DIR/<yyyymmdd-hhmmss>_LABEL.log)\n"
-    "  --strip-channels L,R  input insert channels processed (default 0,1: strip 1)\n"
-    "  --ref-channels L,R    output insert channels used as the reference (default 0,1: A1)\n"
+    "  --strip-channels L,R  input insert channels processed, instead of the strip's\n"
+    "  --ref-channels L,R    output insert channels used as the reference, instead of the bus's\n"
     "  --priority CLASS      process priority class (default normal)\n";
 
 const char* const kKeys =
-    "keys: b bypass on/off, a adopt the suggested echo delay, r reset AEC3, m marker,\n"
-    "      w re-arm the watchdog, q quit\n";
+    "keys: b bypass on/off, a adopt the suggested echo delay (fixed delay), r reset AEC3,\n"
+    "      m marker, w re-arm the watchdog, q quit\n";
+
+// Seconds between saves of the auto delay's progress.
+constexpr double kStateSaveSeconds = 300.0;
 
 struct Options {
-  int delay_ms = vmec::recommended_aec_settings().stream_delay_ms;
+  std::filesystem::path config_file;
+  std::filesystem::path state_file;
+  // Command-line settings as (option, INI text), applied after the file.
+  std::vector<std::pair<std::string, std::string>> config_lines;
   bool calibrate = true;
   bool bypass = false;
   std::string label;
   std::filesystem::path out_dir = std::filesystem::path("captures") / "m3";
   double seconds = 0.0;
   std::filesystem::path log_file;
-  probe::Probe::Channels strip{0, 1};
-  probe::Probe::Channels ref{0, 1};
+  std::optional<probe::Probe::Channels> strip_channels;
+  std::optional<probe::Probe::Channels> ref_channels;
   std::string priority = "normal";
 };
 
@@ -77,12 +93,16 @@ bool parse_options(int argc, char** argv, Options& options) {
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     const bool has_value = i + 1 < argc;
-    if (arg == "--delay-ms" && has_value) {
-      options.delay_ms = std::atoi(argv[++i]);
-      if (options.delay_ms < 0 || options.delay_ms > 500) {
-        std::fprintf(stderr, "--delay-ms: expected 0-500\n");
-        return false;
-      }
+    if (arg == "--config" && has_value) {
+      options.config_file = argv[++i];
+    } else if (arg == "--state" && has_value) {
+      options.state_file = argv[++i];
+    } else if (arg == "--stream-delay" && has_value) {
+      options.config_lines.emplace_back(arg, std::string("[aec]\nstream_delay = ") + argv[++i]);
+    } else if (arg == "--strip" && has_value) {
+      options.config_lines.emplace_back(arg, std::string("[routing]\nstrip = ") + argv[++i]);
+    } else if (arg == "--reference" && has_value) {
+      options.config_lines.emplace_back(arg, std::string("[routing]\nreference = ") + argv[++i]);
     } else if (arg == "--no-calibrate") {
       options.calibrate = false;
     } else if (arg == "--bypass") {
@@ -104,11 +124,12 @@ bool parse_options(int argc, char** argv, Options& options) {
     } else if (arg == "--log" && has_value) {
       options.log_file = argv[++i];
     } else if ((arg == "--strip-channels" || arg == "--ref-channels") && has_value) {
-      if (!probe::parse_channels(argv[++i],
-                                 arg == "--strip-channels" ? options.strip : options.ref)) {
+      probe::Probe::Channels channels{};
+      if (!probe::parse_channels(argv[++i], channels)) {
         std::fprintf(stderr, "%s: expected two channel indices, e.g. 0,1\n", arg.c_str());
         return false;
       }
+      (arg == "--strip-channels" ? options.strip_channels : options.ref_channels) = channels;
     } else if (arg == "--priority" && has_value) {
       options.priority = argv[++i];
       if (options.priority != "normal" && options.priority != "above" &&
@@ -211,7 +232,8 @@ struct TrackerView {
   std::vector<live::DelayTracker::Jump> jumps;
 };
 
-// The worker thread: LiveAec::service() and the delay tracker.
+// The worker thread: LiveAec::service(), the delay tracker and, with an auto stream delay, the
+// controller that sets LiveAec's delay and filter length from it.
 class Worker {
  public:
   Worker(live::LiveAec& live, bool track) : live_(live), track_(track) { view_.enabled = track; }
@@ -228,9 +250,27 @@ class Worker {
     return view_;
   }
 
+  // Any thread: learn from `state` on, for another device pair or at the start; nullopt: stop
+  // learning and leave LiveAec's delay and filter length to the caller.
+  void use_state(const std::optional<live::DelayState>& state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_state_ = state;
+    auto_state_ = state;
+  }
+  // The controller's state as of the last analysed window; nullopt with a fixed delay.
+  std::optional<live::DelayState> auto_state() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return auto_state_;
+  }
+  std::vector<live::AutoDelay::Change> take_changes() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::exchange(changes_, {});
+  }
+
  private:
   void run() {
     while (!stop_.load()) {
+      take_pending_state();
       live_.service();
       bool analysed = false;
       while (const live::TrackerBlock* block = live_.tracker_ring().front()) {
@@ -242,11 +282,28 @@ class Worker {
     }
   }
 
+  void take_pending_state() {
+    std::optional<std::optional<live::DelayState>> state;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      state = std::exchange(pending_state_, std::nullopt);
+    }
+    if (!state) return;
+    if (!*state) {
+      auto_.reset();
+      return;
+    }
+    auto_ = std::make_unique<live::AutoDelay>(**state);
+    if (tracker_ != nullptr) auto_->follow(*tracker_);
+    live_.set_aec_config(auto_->stream_delay_ms(), auto_->filter_blocks());
+  }
+
   // Returns whether the tracker's window counts changed.
   bool add(const live::TrackerBlock& block) {
     if (tracker_ == nullptr || block.sample_rate != tracker_rate_) {
       tracker_ = std::make_unique<live::DelayTracker>(block.sample_rate);
       tracker_rate_ = block.sample_rate;
+      if (auto_ != nullptr) auto_->follow(*tracker_);
     } else if (block.pipeline != pipeline_ || block.position != next_position_) {
       tracker_->restart();
     }
@@ -254,11 +311,19 @@ class Worker {
     next_position_ = block.position + block.frames;
     const int windows = tracker_->accepted_windows() + tracker_->rejected_windows();
     tracker_->add(block.mic, block.ref, block.frames);
+    if (auto_ != nullptr) {
+      if (const auto change = auto_->observe(*tracker_)) {
+        live_.set_aec_config(change->to_ms, change->to_blocks);
+        std::lock_guard<std::mutex> lock(mutex_);
+        changes_.push_back(*change);
+      }
+    }
     return tracker_->accepted_windows() + tracker_->rejected_windows() != windows;
   }
 
   void publish() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (auto_ != nullptr && !pending_state_) auto_state_ = auto_->state();
     view_.seconds = tracker_->seconds();
     view_.accepted = tracker_->accepted_windows();
     view_.rejected = tracker_->rejected_windows();
@@ -280,10 +345,75 @@ class Worker {
   int tracker_rate_ = 0;
   uint32_t pipeline_ = 0;
   uint64_t next_position_ = 0;
+  std::unique_ptr<live::AutoDelay> auto_;
 
   std::mutex mutex_;
   TrackerView view_;
+  std::optional<std::optional<live::DelayState>> pending_state_;
+  std::optional<live::DelayState> auto_state_;
+  std::vector<live::AutoDelay::Change> changes_;
 };
+
+std::string local_time_text() {
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char text[32];
+  std::snprintf(text, sizeof text, "%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay,
+                st.wHour, st.wMinute, st.wSecond);
+  return text;
+}
+
+// The strip's and the reference bus's devices as VoiceMeeter names them; empty when it returns none.
+live::DevicePair device_pair(const T_VBVMR_INTERFACE& api, const live::Config& config) {
+  live::DevicePair pair;
+  pair.strip_device =
+      probe::parameter_string(api, "Strip[" + std::to_string(config.strip - 1) + "].device.name")
+          .value_or("");
+  if (live::bus_is_physical(config.reference))
+    pair.reference_device =
+        probe::parameter_string(api,
+                                "Bus[" + std::to_string(live::bus_index(config.reference)) +
+                                    "].device.name")
+            .value_or("");
+  else
+    pair.reference_device = "(virtual bus " + config.reference + ")";
+  return pair;
+}
+
+std::string device_text(const std::string& name) {
+  return name.empty() ? "(none)" : "\"" + name + "\"";
+}
+
+std::string blocks_text(int delay_ms, int blocks) {
+  char text[64];
+  std::snprintf(text, sizeof text, "%d ms, %d blocks (window %d-%d ms)", delay_ms, blocks,
+                delay_ms, delay_ms + 4 * blocks);
+  return text;
+}
+
+std::string change_reason(const live::AutoDelay::Change& change) {
+  char text[160];
+  switch (change.reason) {
+    case live::AutoDelay::Reason::FastGuess:
+      std::snprintf(text, sizeof text, "first-run guess from the lowest echo delay so far, %.1f ms",
+                    change.level_ms);
+      break;
+    case live::AutoDelay::Reason::Settled:
+      std::snprintf(text, sizeof text, "learned: one block below the lowest echo delay, %.1f ms",
+                    change.level_ms);
+      break;
+    case live::AutoDelay::Reason::Down:
+      std::snprintf(text, sizeof text, "down: echo delay %.1f ms within 1 ms of the stream delay",
+                    change.level_ms);
+      break;
+    case live::AutoDelay::Reason::Up:
+      std::snprintf(text, sizeof text,
+                    "up: lowest echo delay over the last hour %.1f ms, three blocks above",
+                    change.level_ms);
+      break;
+  }
+  return text;
+}
 
 const char* priority_name(DWORD priority_class) {
   switch (priority_class) {
@@ -321,13 +451,44 @@ int main(int argc, char** argv) {
     }
   }
 
+  std::string error;
+  live::Config settings;
+  if (options.config_file.empty()) options.config_file = live::roaming_folder() / "vm_aec.ini";
+  bool config_created = false;
+  if (!live::load_config(options.config_file, settings, config_created, error)) {
+    std::fprintf(stderr, "%s\n", error.c_str());
+    return 2;
+  }
+  for (const auto& [option, text] : options.config_lines) {
+    if (!live::parse_config(text, settings, error)) {
+      std::fprintf(stderr, "%s: %s\n", option.c_str(), error.substr(error.find(':') + 2).c_str());
+      return 2;
+    }
+  }
+  const bool auto_delay = !settings.stream_delay_ms.has_value();
+  if (auto_delay && !options.calibrate) {
+    std::fprintf(stderr, "--no-calibrate needs a fixed stream delay\n");
+    return 2;
+  }
+  probe::Probe::Channels strip{}, ref{};
+  live::strip_channels(settings.strip, strip);
+  live::bus_channels(settings.reference, ref);
+  if (options.strip_channels) strip = *options.strip_channels;
+  if (options.ref_channels) ref = *options.ref_channels;
+  if (options.state_file.empty()) options.state_file = live::local_folder() / "state.ini";
+
+  log("settings: %s%s; strip %d (input insert %d,%d), reference %s (output insert %d,%d), stream "
+      "delay %s\n",
+      options.config_file.u8string().c_str(), config_created ? " (written with the defaults)" : "",
+      settings.strip, strip[0], strip[1], settings.reference.c_str(), ref[0], ref[1],
+      auto_delay ? "auto" : (std::to_string(*settings.stream_delay_ms) + " ms").c_str());
+
   const auto dir = vmremote::find_install_dir();
   if (!dir) {
     std::fprintf(stderr, "VoiceMeeter is not installed (uninstall registry key not found)\n");
     return 1;
   }
   vmremote::Library library;
-  std::string error;
   if (!library.load(*dir, error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
@@ -343,19 +504,6 @@ int main(int argc, char** argv) {
   }
   log("process priority class: %s\n", priority_name(GetPriorityClass(GetCurrentProcess())));
 
-  // Everything the callback touches is built before registration.
-  live::LiveConfig config;
-  config.aec.stream_delay_ms = options.delay_ms;
-  config.strip = options.strip;
-  config.ref = options.ref;
-  config.bypass = options.bypass;
-  live::LiveAec live(config, 48000, 192);
-  log("AEC: recommended settings, stream delay %d ms; output delay %d samples (FIFO %d + APM %d) "
-      "at 48 kHz / 192\n",
-      options.delay_ms, live.latency_samples() + live.engine_delay_samples(),
-      live.latency_samples(), live.engine_delay_samples());
-  probe::Probe probe(record, options.strip, options.ref, &live, kAudioSlots);
-
   probe::VoicemeeterInfo vm;
   if (!probe::login(api, vm, error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
@@ -364,6 +512,54 @@ int main(int argc, char** argv) {
   if (!vm.parameters_ready) log("VoiceMeeter parameters not updated after login; readings may be stale\n");
   log("VoiceMeeter: %s %s; Patch Insert strip 1 L, R: %s\n", vm.type_name.c_str(),
       vm.version.c_str(), vm.patch_insert.c_str());
+
+  // The stream delay and filter length: fixed, or learned for the strip's and the bus's devices.
+  const vmec::AecSettings recommended = vmec::recommended_aec_settings();
+  const live::DelayState seed = live::seed_delay_state();
+  live::StateFile state_file;
+  live::DevicePair pair;
+  live::DelayState delay_state = seed;
+  if (auto_delay) {
+    if (!state_file.load(options.state_file, error)) {
+      std::filesystem::path bad = options.state_file;
+      bad += ".bad";
+      std::error_code ec;
+      std::filesystem::rename(options.state_file, bad, ec);
+      log("state: %s; kept as %s, learning from scratch\n", error.c_str(), bad.u8string().c_str());
+    }
+    pair = device_pair(api, settings);
+    delay_state = state_file.find(pair).value_or(seed);
+  }
+  // A pair without both device names runs on the seed and learns nothing.
+  auto describe_pair = [&](const live::DelayState& s) {
+    const live::AutoDelay controller(s);
+    const std::string delay = blocks_text(controller.stream_delay_ms(), controller.filter_blocks());
+    return "strip device " + device_text(pair.strip_device) + ", reference device " +
+           device_text(pair.reference_device) + ": " + delay + ", " +
+           (pair.complete() ? live::stage_name(s.stage) : "not learned without both devices");
+  };
+  if (auto_delay)
+    log("auto delay for %s (%s)\n", describe_pair(delay_state).c_str(),
+        options.state_file.u8string().c_str());
+
+  // Everything the callback touches is built before registration.
+  live::LiveConfig config;
+  config.aec = recommended;
+  // A fixed delay keeps the seed's window end, as the auto delay does.
+  config.aec.stream_delay_ms =
+      auto_delay ? delay_state.stream_delay_ms : *settings.stream_delay_ms;
+  vmec::set_filter_blocks(config.aec,
+                          auto_delay ? live::AutoDelay(delay_state).filter_blocks()
+                                     : live::reach_blocks(seed.far_end_ms, *settings.stream_delay_ms));
+  config.strip = strip;
+  config.ref = ref;
+  config.bypass = options.bypass;
+  live::LiveAec live(config, 48000, 192);
+  log("AEC: recommended settings, %s; output delay %d samples (FIFO %d + APM %d) at 48 kHz / 192\n",
+      blocks_text(live.stream_delay_ms(), live.filter_blocks()).c_str(),
+      live.latency_samples() + live.engine_delay_samples(), live.latency_samples(),
+      live.engine_delay_samples());
+  probe::Probe probe(record, strip, ref, &live, kAudioSlots);
 
   std::unique_ptr<probe::CaptureWriter> writer;
   if (record) {
@@ -376,8 +572,8 @@ int main(int argc, char** argv) {
     probe::CaptureInfo info;
     info.out_dir = options.out_dir;
     info.base_name = base_name;
-    info.in_channels = options.strip;
-    info.out_channels = options.ref;
+    info.in_channels = strip;
+    info.out_channels = ref;
     info.voicemeeter_type = vm.type_name;
     info.voicemeeter_version = vm.version;
     info.remote_dll = library.dll_path().string();
@@ -388,8 +584,25 @@ int main(int argc, char** argv) {
   }
 
   Worker worker(live, options.calibrate);
+  if (auto_delay && pair.complete()) worker.use_state(delay_state);
   worker.start();
   probe::install_console_handler();
+
+  auto save_state = [&](double t) {
+    if (!auto_delay || !pair.complete()) return;
+    if (const auto s = worker.auto_state()) state_file.put(pair, *s, local_time_text());
+    if (!state_file.save(options.state_file, error))
+      log("[%8.3f] state: %s\n", t, error.c_str());
+  };
+  auto delay_mode = [&]() -> std::string {
+    if (!auto_delay) return "fixed";
+    if (!pair.complete()) return "auto, not learning";
+    const auto s = worker.auto_state();
+    return s && s->stage != live::DelayState::Stage::Learned
+               ? std::string("auto, ") + live::stage_name(s->stage)
+               : "auto";
+  };
+  double next_state_save = kStateSaveSeconds;
 
   LARGE_INTEGER frequency;
   QueryPerformanceFrequency(&frequency);
@@ -481,8 +694,36 @@ int main(int argc, char** argv) {
       log("[%8.3f] restart after CHANGE: stop -> %ld, start -> %ld\n", seconds_since(qpc_now()),
           stopped, started);
     }
-    api.VBVMR_IsParametersDirty();
+    const bool parameters_changed = api.VBVMR_IsParametersDirty() == 1;
     const double now = seconds_since(qpc_now());
+
+    if (auto_delay && parameters_changed) {
+      const live::DevicePair devices = device_pair(api, settings);
+      if (!(devices == pair)) {
+        save_state(now);
+        pair = devices;
+        const live::DelayState s = state_file.find(pair).value_or(seed);
+        if (pair.complete()) {
+          worker.use_state(s);
+        } else {
+          worker.use_state(std::nullopt);
+          const live::AutoDelay controller(s);
+          live.set_aec_config(controller.stream_delay_ms(), controller.filter_blocks());
+        }
+        log("[%8.3f] devices changed: %s\n", now, describe_pair(s).c_str());
+      }
+    }
+    bool delay_changed = false;
+    for (const live::AutoDelay::Change& change : worker.take_changes()) {
+      log("[%8.3f] stream delay %s -> %s: %s\n", now,
+          blocks_text(change.from_ms, change.from_blocks).c_str(),
+          blocks_text(change.to_ms, change.to_blocks).c_str(), change_reason(change).c_str());
+      delay_changed = true;
+    }
+    if (delay_changed || now >= next_state_save) {
+      save_state(now);
+      next_state_save = now + kStateSaveSeconds;
+    }
 
     bool quit = false;
     while (_kbhit()) {
@@ -492,10 +733,13 @@ int main(int argc, char** argv) {
         log("[%8.3f] bypass %s\n", now, live.bypass() ? "on" : "off");
       } else if (key == 'a') {
         const TrackerView view = worker.view();
-        if (view.suggested) {
-          live.set_stream_delay_ms(*view.suggested);
-          log("[%8.3f] stream delay set to %d ms (suggested; lowest echo delay %.1f ms)\n", now,
-              *view.suggested, *view.min);
+        if (auto_delay) {
+          log("[%8.3f] the stream delay is auto; a adopts the suggestion only with a fixed delay\n",
+              now);
+        } else if (view.suggested) {
+          live.set_aec_config(*view.suggested, live::reach_blocks(seed.far_end_ms, *view.suggested));
+          log("[%8.3f] stream delay set to %s (suggested; lowest echo delay %.1f ms)\n", now,
+              blocks_text(live.stream_delay_ms(), live.filter_blocks()).c_str(), *view.min);
         } else {
           log("[%8.3f] no suggested stream delay yet\n", now);
         }
@@ -532,9 +776,10 @@ int main(int argc, char** argv) {
     const TrackerView view = worker.view();
     if (view.calibrated && !calibration_reported) {
       calibration_reported = true;
-      log("[%8.3f] calibration: echo delay %.1f ms as AEC3 sees it (%d windows); configured "
-          "stream delay %d ms, suggested %d ms. Press a to adopt.\n",
-          now, *view.calibrated, view.accepted, live.stream_delay_ms(), view.suggested.value_or(-1));
+      log("[%8.3f] calibration: echo delay %.1f ms as AEC3 sees it (%d windows); stream delay "
+          "%d ms, suggested %d ms.%s\n",
+          now, *view.calibrated, view.accepted, live.stream_delay_ms(), view.suggested.value_or(-1),
+          auto_delay ? "" : " Press a to adopt.");
       suggestion_reported = view.suggested;
     } else if (calibration_reported && view.suggested != suggestion_reported) {
       log("[%8.3f] suggested stream delay %d ms (lowest echo delay %.1f ms); configured %d ms\n",
@@ -576,9 +821,10 @@ int main(int argc, char** argv) {
       }
       char rec[32] = "";
       if (writer) std::snprintf(rec, sizeof rec, " | rec %.0f s", writer->seconds_recorded());
-      log("[%8.1f] %-8s delay %d ms%s | ERL %.1f ERLE %.1f dB | IN %s | OUT %s | ref miss %llu "
-          "unused %llu | drops ev %llu rec %llu trk %llu | pauses %llu%s\n",
-          now, mode, live.stream_delay_ms(), echo.c_str(), s.erl_db, s.erle_db,
+      log("[%8.1f] %-8s delay %d ms, %d blocks, %s%s | ERL %.1f ERLE %.1f dB | IN %s | OUT %s | "
+          "ref miss %llu unused %llu | drops ev %llu rec %llu trk %llu | pauses %llu%s\n",
+          now, mode, live.stream_delay_ms(), s.filter_blocks, delay_mode().c_str(), echo.c_str(),
+          s.erl_db, s.erle_db,
           window[0].text().c_str(), window[1].text().c_str(),
           static_cast<unsigned long long>(c.ref_missing),
           static_cast<unsigned long long>(c.ref_unused),
@@ -605,6 +851,7 @@ int main(int argc, char** argv) {
     drain_events();
   }
   worker.stop();
+  save_state(elapsed);
   if (writer) {
     writer->stop();
     if (writer->failed()) exit_code = 1;
@@ -638,10 +885,11 @@ int main(int argc, char** argv) {
       static_cast<unsigned long long>(probe.oversize_blocks.load()));
   if (view.enabled)
     log("  echo delay: calibrated %s ms, range %s-%s ms, %zu jumps, %d/%d windows accepted; "
-        "stream delay %d ms (configured %d), suggested %d; %llu low-delay warnings\n",
+        "stream delay %s, %s, suggested %d; %llu low-delay warnings\n",
         ms_or_dash(view.calibrated).c_str(), ms_or_dash(view.min).c_str(),
         ms_or_dash(view.max).c_str(), view.jumps.size(), view.accepted,
-        view.accepted + view.rejected, live.stream_delay_ms(), options.delay_ms,
+        view.accepted + view.rejected,
+        blocks_text(live.stream_delay_ms(), live.filter_blocks()).c_str(), delay_mode().c_str(),
         view.suggested.value_or(-1), static_cast<unsigned long long>(low_delay_warnings));
   probe::signal_stopped();
   if (g_log != nullptr) std::fclose(g_log);

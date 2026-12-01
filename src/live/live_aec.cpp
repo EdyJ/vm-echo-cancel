@@ -58,6 +58,7 @@ struct LiveAec::Pipeline {
   int output_delay = 0;  // latency + engine_delay
   int64_t budget_ticks = 0;
   int applied_delay_ms = -1;
+  int applied_blocks = 0;
   uint64_t position = 0;
 
   // Raw mic delayed by output_delay samples, for bypass and the watchdog.
@@ -74,7 +75,7 @@ struct LiveAec::Pipeline {
 LiveAec::LiveAec(const LiveConfig& config, int sample_rate, int block_samples)
     : config_(config),
       bypass_(config.bypass),
-      stream_delay_ms_(config.aec.stream_delay_ms),
+      aec_config_(pack(config.aec.stream_delay_ms, vmec::configured_filter_blocks(config.aec))),
       tracker_ring_(config.tracker_slots) {
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
@@ -94,7 +95,10 @@ LiveAec::Pipeline* LiveAec::build(int sample_rate, int block_samples, uint32_t i
   vmec::AecSettings settings = config_.aec;
   settings.sample_rate = sample_rate;
   settings.block_samples = block_samples;
-  settings.stream_delay_ms = stream_delay_ms_.load(std::memory_order_relaxed);
+  const uint64_t aec_config = aec_config_.load(std::memory_order_relaxed);
+  settings.stream_delay_ms = delay_of(aec_config);
+  if (blocks_of(aec_config) != vmec::configured_filter_blocks(settings))
+    vmec::set_filter_blocks(settings, blocks_of(aec_config));
 
   auto p = std::make_unique<Pipeline>();
   p->id = id;
@@ -109,6 +113,7 @@ LiveAec::Pipeline* LiveAec::build(int sample_rate, int block_samples, uint32_t i
                         ? static_cast<int64_t>(config_.budget_us * qpc_frequency_ / 1e6)
                         : static_cast<int64_t>(block_samples) * qpc_frequency_ / sample_rate;
   p->applied_delay_ms = settings.stream_delay_ms;
+  p->applied_blocks = blocks_of(aec_config);
   for (int c = 0; c < vmec::AecProcessor::kChannels; ++c) {
     p->delay_line[c].assign(p->output_delay, 0.0f);
     p->ref[c].assign(block_samples, 0.0f);
@@ -140,7 +145,9 @@ probe::HookState LiveAec::on_in(const probe::BlockView& block) {
   const DenormalsOff denormals_off;
   take_pending();
   probe::HookState state;
-  const int delay_ms = stream_delay_ms_.load(std::memory_order_relaxed);
+  const uint64_t aec_config = aec_config_.load(std::memory_order_relaxed);
+  const int delay_ms = delay_of(aec_config);
+  const int blocks = blocks_of(aec_config);
   state.stream_delay_ms = delay_ms;
   state.markers = markers_.load(std::memory_order_relaxed);
   ++current_.in_blocks;
@@ -203,7 +210,11 @@ probe::HookState LiveAec::on_in(const probe::BlockView& block) {
     reset_requests_seen_ = resets;
     p->aec->request_reset();
   }
-  if (delay_ms != p->applied_delay_ms) {
+  if (blocks != p->applied_blocks) {
+    p->applied_blocks = blocks;
+    p->applied_delay_ms = delay_ms;
+    p->aec->reconfigure(blocks, delay_ms);
+  } else if (delay_ms != p->applied_delay_ms) {
     p->applied_delay_ms = delay_ms;
     p->aec->set_stream_delay_ms(delay_ms);
   }

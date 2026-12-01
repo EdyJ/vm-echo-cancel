@@ -43,3 +43,17 @@ add_test(NAME delay_tracker COMMAND delay_tracker)
 add_executable(live_callback live_callback_test.cpp)
 target_link_libraries(live_callback PRIVATE vm_aec_core)
 add_test(NAME live_callback COMMAND live_callback)
+
+add_executable(auto_delay auto_delay_test.cpp)
+target_link_libraries(auto_delay PRIVATE vm_aec_core)
+add_test(NAME auto_delay COMMAND auto_delay)
+
+add_executable(config config_test.cpp)
+target_link_libraries(config PRIVATE vm_aec_core)
+add_test(NAME config COMMAND config)
+
+add_executable(auto_delay_replay auto_delay_replay_test.cpp)
+target_link_libraries(auto_delay_replay PRIVATE vm_aec_core)
+target_compile_definitions(auto_delay_replay PRIVATE VMEC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME auto_delay_replay COMMAND auto_delay_replay)
+set_tests_properties(auto_delay_replay PROPERTIES SKIP_RETURN_CODE 77)

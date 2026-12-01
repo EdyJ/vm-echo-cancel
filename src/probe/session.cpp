@@ -71,6 +71,22 @@ bool login(const T_VBVMR_INTERFACE& api, VoicemeeterInfo& info, std::string& err
   return true;
 }
 
+std::optional<std::string> parameter_string(const T_VBVMR_INTERFACE& api, const std::string& name) {
+  // VoiceMeeter's string parameters fit in 512 characters.
+  unsigned short wide[512] = {};
+  if (api.VBVMR_GetParameterStringW(const_cast<char*>(name.c_str()), wide) != 0) return std::nullopt;
+  wide[511] = 0;
+  const wchar_t* text = reinterpret_cast<const wchar_t*>(wide);
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+  if (bytes <= 0) return std::nullopt;
+  std::string utf8(static_cast<size_t>(bytes), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8.data(), bytes, nullptr, nullptr);
+  utf8.resize(static_cast<size_t>(bytes) - 1);
+  const size_t first = utf8.find_first_not_of(" \t");
+  if (first == std::string::npos) return std::string();
+  return utf8.substr(first, utf8.find_last_not_of(" \t") - first + 1);
+}
+
 void install_console_handler() {
   g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   SetConsoleCtrlHandler(on_console_event, TRUE);

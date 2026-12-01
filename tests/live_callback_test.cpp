@@ -5,6 +5,8 @@
 //   after each call; every other channel passes through unchanged.
 // - bypass: strip 1 carries the raw mic delayed by the processed path's latency (FIFO plus APM's
 //   measured delay); AEC3 keeps adapting, so after bypass the output matches the reference run again.
+// - a new stream delay and filter length (40 ms, 22 blocks) swap in a rebuilt engine at the same
+//   block as AecProcessor::reconfigure() on the reference run.
 // - reference anomalies: the first IN without an OUT counts as start-up; later, an IN without an
 //   OUT and an OUT without an IN are counted.
 // - watchdog: with a budget nothing meets, the third over-budget call trips it; later blocks carry
@@ -62,6 +64,7 @@ constexpr int kOutChannels = 64;  // Banana 2.1.3.0 output insert
 constexpr int kProcessedCycles = 500;
 constexpr int kBypassCycles = 250;
 constexpr int kAfterCycles = 250;
+constexpr int kReconfigureCycle = kProcessedCycles + kBypassCycles + kAfterCycles / 2;
 
 bool g_ok = true;
 void expect(bool condition, const std::string& what) {
@@ -164,6 +167,10 @@ void test_processing() {
     const size_t at = static_cast<size_t>(cycle) * kBlock;
     const bool bypass = cycle >= kProcessedCycles && cycle < kProcessedCycles + kBypassCycles;
     live.set_bypass(bypass);
+    if (cycle == kReconfigureCycle) {
+      live.set_aec_config(40, 22);
+      reference.reconfigure(22, 40);
+    }
     passed_through &= in.run(probe, VBVMR_CBCOMMAND_BUFFER_IN, cycle, &s.mic[at], &s.mic[at]);
 
     csr_restored &= _mm_getcsr() == csr;
@@ -199,6 +206,9 @@ void test_processing() {
   expect(bypass_match, "bypass output is the mic delayed by the output delay");
   expect(both_channels, "both strip channels carry the same output");
   expect(csr_restored, "the callback thread's MXCSR is restored");
+  const vmec::AecStats stats = live.aec_stats();
+  expect(stats.filter_blocks == 22 && stats.reconfigurations == 1 && live.stream_delay_ms() == 40,
+         "40 ms / 22 blocks swapped in");
 
   live::LiveCounters c = live.counters();
   expect(c.ref_missing_startup == 1 && c.ref_missing == 0 && c.ref_unused == 0 &&

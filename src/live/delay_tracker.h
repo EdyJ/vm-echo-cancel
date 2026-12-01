@@ -48,11 +48,15 @@ class DelayTracker {
   void restart();
 
   double seconds() const { return static_cast<double>(samples_) / sample_rate_; }
+  double window_seconds() const { return options_.window_seconds; }
   int accepted_windows() const { return accepted_; }
   int rejected_windows() const { return rejected_; }
   // Latest accepted window.
   std::optional<double> last_ms() const { return last_ms_; }
   std::optional<double> level_ms() const;
+  // The level once level_windows accepted windows at the current delay agree, as min_level_ms()
+  // and max_level_ms() count it.
+  std::optional<double> settled_level_ms() const;
   // The level once calibration_windows windows have been accepted; fixed from then on.
   std::optional<double> calibrated_ms() const { return calibrated_ms_; }
   // Range of the level since the start, counted once level_windows windows agree.

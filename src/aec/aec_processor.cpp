@@ -13,15 +13,19 @@ struct AecProcessor::Engine {
   rtc::scoped_refptr<webrtc::AudioProcessing> apm;
   webrtc::StreamConfig mic_config;
   webrtc::StreamConfig ref_config;
+  int filter_blocks = 0;
+  int stream_delay_ms = -1;
 };
 
-AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings) {
+AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings, int filter_blocks) {
   // Switching between mono and stereo processing rebuilds AEC3's block processor inside
   // ProcessStream; without detection, a stereo reference is processed as stereo throughout.
-  webrtc::EchoCanceller3Config aec3 = settings.aec3;
+  AecSettings s = settings;
+  if (filter_blocks != configured_filter_blocks(s)) set_filter_blocks(s, filter_blocks);
+  webrtc::EchoCanceller3Config aec3 = s.aec3;
   aec3.filter.export_linear_aec_output = settings.export_linear;
   aec3.multi_channel.detect_stereo_content = false;
-  std::optional<webrtc::EchoCanceller3Config> multichannel = settings.aec3_multichannel;
+  std::optional<webrtc::EchoCanceller3Config> multichannel = s.aec3_multichannel;
   if (multichannel) {
     multichannel->filter.export_linear_aec_output = settings.export_linear;
     multichannel->multi_channel.detect_stereo_content = false;
@@ -46,7 +50,27 @@ AecProcessor::Engine* AecProcessor::make_engine(const AecSettings& settings) {
   const webrtc::ProcessingConfig formats = {
       {engine->mic_config, engine->mic_config, engine->ref_config, engine->ref_config}};
   engine->apm->Initialize(formats);
+  engine->filter_blocks = filter_blocks;
   return engine.release();
+}
+
+int configured_filter_blocks(const AecSettings& settings) {
+  const webrtc::EchoCanceller3Config& config =
+      settings.ref_channels > 1 && settings.aec3_multichannel ? *settings.aec3_multichannel
+                                                              : settings.aec3;
+  return static_cast<int>(config.filter.refined.length_blocks);
+}
+
+void set_filter_blocks(AecSettings& settings, int blocks) {
+  const size_t n = static_cast<size_t>(blocks);
+  for (webrtc::EchoCanceller3Config* c :
+       {&settings.aec3, settings.aec3_multichannel ? &*settings.aec3_multichannel : nullptr}) {
+    if (c == nullptr) continue;
+    c->filter.refined.length_blocks = n;
+    c->filter.coarse.length_blocks = n;
+    c->filter.refined_initial.length_blocks = n;
+    c->filter.coarse_initial.length_blocks = n;
+  }
 }
 
 AecSettings recommended_aec_settings() {
@@ -107,9 +131,12 @@ AecProcessor::AecProcessor(const AecSettings& settings)
     : settings_(settings),
       frame_samples_(settings.sample_rate / 100),
       latency_samples_(frame_samples_ - std::gcd(frame_samples_, settings.block_samples)),
-      stream_delay_ms_(settings.stream_delay_ms) {
-  active_ = make_engine(settings_);
-  standby_.store(make_engine(settings_), std::memory_order_release);
+      stream_delay_ms_(settings.stream_delay_ms),
+      filter_blocks_(configured_filter_blocks(settings)) {
+  active_ = make_engine(settings_, filter_blocks_);
+  active_->stream_delay_ms = settings.stream_delay_ms;
+  standby_.store(make_engine(settings_, filter_blocks_), std::memory_order_release);
+  current_.filter_blocks = active_->filter_blocks;
 
   in_mic_.assign(frame_samples_, 0.0f);
   for (auto& channel : in_ref_) channel.assign(frame_samples_, 0.0f);
@@ -153,7 +180,11 @@ void AecProcessor::process(const float* const* mic, const float* const* ref, flo
 }
 
 void AecProcessor::process_frame() {
-  apply_pending_reset();
+  // The delay first: reconfigure() publishes it after the filter length.
+  const int delay_ms = stream_delay_ms_.load(std::memory_order_acquire);
+  const int filter_blocks = filter_blocks_.load(std::memory_order_relaxed);
+  apply_pending_swap(filter_blocks);
+  if (active_->filter_blocks == filter_blocks) active_->stream_delay_ms = delay_ms;
   bool linear = false;
   if (settings_.enabled) {
     linear = run_engine(*active_);
@@ -184,8 +215,7 @@ bool AecProcessor::run_engine(Engine& engine) {
   const float* const mic[] = {in_mic_.data()};
   float* const dest[] = {frame_out_.data()};
   if (engine.apm->AnalyzeReverseStream(ref, engine.ref_config) != 0) ++current_.apm_errors;
-  const int delay_ms = stream_delay_ms_.load(std::memory_order_relaxed);
-  if (delay_ms >= 0) engine.apm->set_stream_delay_ms(delay_ms);
+  if (engine.stream_delay_ms >= 0) engine.apm->set_stream_delay_ms(engine.stream_delay_ms);
   if (engine.apm->ProcessStream(mic, engine.mic_config, engine.mic_config, dest) != 0) {
     ++current_.apm_errors;
     std::copy(in_mic_.begin(), in_mic_.end(), frame_out_.begin());
@@ -195,17 +225,26 @@ bool AecProcessor::run_engine(Engine& engine) {
              rtc::ArrayView<std::array<float, kLinearSamples>>(&linear_, 1));
 }
 
-void AecProcessor::apply_pending_reset() {
+void AecProcessor::apply_pending_swap(int filter_blocks) {
   const uint64_t requests = reset_requests_.load(std::memory_order_acquire);
-  if (requests == reset_requests_seen_) return;
+  const bool reset = requests != reset_requests_seen_;
+  const bool reconfigure = active_->filter_blocks != filter_blocks;
+  if (!reset && !reconfigure) return;
   // The retired slot must be free before an engine can go into it.
   if (retired_.load(std::memory_order_acquire) != nullptr) return;
   Engine* fresh = standby_.exchange(nullptr, std::memory_order_acq_rel);
   if (fresh == nullptr) return;
+  if (fresh->filter_blocks != filter_blocks) {
+    // Built for an older request: service() builds another.
+    retired_.store(fresh, std::memory_order_release);
+    return;
+  }
   retired_.store(active_, std::memory_order_release);
   active_ = fresh;
   reset_requests_seen_ = requests;
-  ++current_.resets;
+  if (reset) ++current_.resets;
+  if (reconfigure) ++current_.reconfigurations;
+  current_.filter_blocks = active_->filter_blocks;
   current_.erl_db = current_.erle_db = current_.divergent_filter_fraction =
       std::numeric_limits<double>::quiet_NaN();
   current_.delay_ms = -1;
@@ -230,8 +269,15 @@ bool AecProcessor::service() {
     delete retired;
     worked = true;
   }
-  if (standby_.load(std::memory_order_acquire) == nullptr) {
-    standby_.store(make_engine(settings_), std::memory_order_release);
+  // Only this thread fills the standby slot; the audio thread only empties it.
+  const int filter_blocks = filter_blocks_.load(std::memory_order_relaxed);
+  Engine* standby = standby_.load(std::memory_order_acquire);
+  if (standby != nullptr && standby->filter_blocks != filter_blocks) {
+    delete standby_.exchange(nullptr, std::memory_order_acq_rel);
+    standby = nullptr;
+  }
+  if (standby == nullptr) {
+    standby_.store(make_engine(settings_, filter_blocks), std::memory_order_release);
     worked = true;
   }
   return worked;
