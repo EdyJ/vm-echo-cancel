@@ -538,6 +538,7 @@ void Runtime::poll() {
     const long stopped = api_->VBVMR_AudioCallbackStop();
     const long started = api_->VBVMR_AudioCallbackStart();
     event("voicemeeter", "restart after CHANGE: stop -> %ld, start -> %ld", stopped, started);
+    if (started != 0) event("error", "VBVMR_AudioCallbackStart failed (%ld)", started);
   }
   now = seconds();
 

@@ -5,6 +5,7 @@
 //   that brings none, after 60 s, then 120 s; 30 s again once callbacks have flowed;
 // - the inserts held by another client: one error, retries every 10 s;
 // - a failing login: one error, retried at the next poll;
+// - a failing VBVMR_AudioCallbackStart: an error event;
 // - close(): unregisters and logs out.
 
 #include "connection.h"
@@ -19,6 +20,7 @@ struct Fake {
   bool running = false;
   long login_result = 0;
   long register_result = 0;
+  long start_result = 0;
   int logins = 0, logouts = 0, registers = 0, starts = 0, stops = 0, unregisters = 0;
   bool registered = false;
 } g;
@@ -44,7 +46,7 @@ long __stdcall fake_register(long, T_VBVMR_VBAUDIOCALLBACK, void*, char name[64]
 }
 long __stdcall fake_start() {
   ++g.starts;
-  return 0;
+  return g.start_result;
 }
 long __stdcall fake_stop() {
   ++g.stops;
@@ -167,12 +169,26 @@ void test_busy_and_login_failure() {
   expect(c.registered() && g.registers == 4, "registers once the inserts are free");
 }
 
+void test_start_failure() {
+  std::printf("VBVMR_AudioCallbackStart failing:\n");
+  g = Fake();
+  g.running = true;
+  g.start_result = -1;
+  const T_VBVMR_INTERFACE api = fake_api();
+  live::Connection c(api, fake_callback, nullptr);
+  Clock clock;
+  clock.run(c, 1, true);
+  expect(clock.events.size() == 2 && clock.events[1].kind == "error",
+         "a failing start is an error event");
+}
+
 }  // namespace
 
 int main() {
   test_started_before_voicemeeter();
   test_reregister_timing();
   test_busy_and_login_failure();
+  test_start_failure();
   if (!g_ok) return 1;
   std::printf("PASS\n");
   return 0;

@@ -51,6 +51,8 @@ void Connection::register_callback(double now, std::vector<Event>& events) {
     busy_reported_ = false;
     events.push_back({"connect", std::string(registrations_ == 0 ? "registered" : "registered again") +
                                      " IN | OUT, start -> " + std::to_string(started)});
+    if (started != 0)
+      events.push_back({"error", "VBVMR_AudioCallbackStart failed (" + std::to_string(started) + ")"});
     ++registrations_;
     return;
   }
