@@ -30,6 +30,16 @@ struct DelayState {
 
 const char* stage_name(DelayState::Stage stage);
 
+constexpr int kMaxFilterBlocks = 40;
+
+// The filter length, in 4 ms blocks, whose window from `delay_ms` reaches `far_end_ms`: rounded up,
+// from 1 to kMaxFilterBlocks. The auto delay and a fixed one both size the filter this way.
+int reach_blocks(int far_end_ms, int delay_ms);
+
+// A device pair's state before anything is learned, and a fixed delay's window end:
+// recommended_aec_settings()' stream delay and the far end of its filter (44 ms, 128 ms).
+DelayState seed_delay_state();
+
 // Learns the stream delay from the tracker's level, in whole 4 ms blocks; the filter length
 // follows so that the window's far end stays at the state's far_end_ms.
 //
@@ -62,7 +72,6 @@ class AutoDelay {
     int settle_windows = 100;
     double settle_margin_ms = 4.0;
     int default_blocks = 21;
-    int max_blocks = 40;
   };
 
   enum class Reason { FastGuess, Settled, Down, Up };

@@ -8,6 +8,7 @@
 //   far end stays at 128 ms;
 // - the up-rule needs a confirmed positive jump in its window;
 // - the filter length is capped;
+// - a fixed delay's filter length reaches the seed's 128 ms window end: 21 blocks at 44 ms;
 // - first run with the echo at 120 ms: the fast guess after 10 accepted windows, then one block
 //   below the lowest level with 21 blocks after an hour and 100 accepted windows; the same split
 //   over three runs through the saved state; settling waits for its accepted windows;
@@ -158,7 +159,19 @@ void test_up_needs_jump() {
 
 void test_cap() {
   AutoDelay c(learned(44, 300));
-  expect(c.filter_blocks() == c.options().max_blocks, "filter length capped");
+  expect(c.filter_blocks() == live::kMaxFilterBlocks, "filter length capped");
+}
+
+// A fixed stream delay sizes the filter like the auto delay: the seed's window end, 128 ms.
+void test_fixed_reach() {
+  const DelayState seed = live::seed_delay_state();
+  expect(seed.stream_delay_ms == 44 && seed.far_end_ms == 128, "seed 44 ms, far end 128 ms");
+  const int cases[][2] = {{44, 21}, {40, 22}, {36, 23}, {48, 20}, {50, 20}, {0, 32},
+                          {120, 2}, {128, 1}, {200, 1}};
+  for (const auto& c : cases)
+    expect(live::reach_blocks(seed.far_end_ms, c[0]) == c[1],
+           "fixed " + std::to_string(c[0]) + " ms: " + std::to_string(c[1]) + " blocks");
+  expect(live::reach_blocks(300, 0) == live::kMaxFilterBlocks, "capped at 40 blocks");
 }
 
 void test_first_run() {
@@ -261,6 +274,7 @@ int main() {
   test_band_moves();
   test_up_needs_jump();
   test_cap();
+  test_fixed_reach();
   test_first_run();
   test_first_run_split();
   test_settle_needs_windows();

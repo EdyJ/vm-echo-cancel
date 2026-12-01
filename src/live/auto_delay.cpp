@@ -1,5 +1,6 @@
 #include "auto_delay.h"
 
+#include "aec_processor.h"
 #include "delay_tracker.h"
 
 #include <algorithm>
@@ -29,11 +30,22 @@ const char* reason_name(AutoDelay::Reason reason) {
 AutoDelay::AutoDelay(const DelayState& state, const Options& options)
     : options_(options), state_(state) {}
 
-int AutoDelay::blocks_for(int delay_ms) const {
-  const int reach = state_.far_end_ms - delay_ms;
-  const int blocks = reach > 0 ? (reach + options_.step_ms - 1) / options_.step_ms : 1;
-  return std::clamp(blocks, 1, options_.max_blocks);
+int reach_blocks(int far_end_ms, int delay_ms) {
+  constexpr int kBlockMs = 4;  // AEC3's block
+  const int reach = far_end_ms - delay_ms;
+  const int blocks = reach > 0 ? (reach + kBlockMs - 1) / kBlockMs : 1;
+  return std::clamp(blocks, 1, kMaxFilterBlocks);
 }
+
+DelayState seed_delay_state() {
+  const vmec::AecSettings recommended = vmec::recommended_aec_settings();
+  DelayState seed;
+  seed.stream_delay_ms = recommended.stream_delay_ms;
+  seed.far_end_ms = recommended.stream_delay_ms + 4 * vmec::configured_filter_blocks(recommended);
+  return seed;
+}
+
+int AutoDelay::blocks_for(int delay_ms) const { return reach_blocks(state_.far_end_ms, delay_ms); }
 
 int AutoDelay::whole_blocks_below(double ms) const {
   const double step = options_.step_ms;

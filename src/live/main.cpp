@@ -515,10 +515,7 @@ int main(int argc, char** argv) {
 
   // The stream delay and filter length: fixed, or learned for the strip's and the bus's devices.
   const vmec::AecSettings recommended = vmec::recommended_aec_settings();
-  live::DelayState seed;
-  seed.stream_delay_ms = recommended.stream_delay_ms;
-  seed.far_end_ms =
-      recommended.stream_delay_ms + 4 * vmec::configured_filter_blocks(recommended);
+  const live::DelayState seed = live::seed_delay_state();
   live::StateFile state_file;
   live::DevicePair pair;
   live::DelayState delay_state = seed;
@@ -548,9 +545,12 @@ int main(int argc, char** argv) {
   // Everything the callback touches is built before registration.
   live::LiveConfig config;
   config.aec = recommended;
+  // A fixed delay keeps the seed's window end, as the auto delay does.
   config.aec.stream_delay_ms =
       auto_delay ? delay_state.stream_delay_ms : *settings.stream_delay_ms;
-  if (auto_delay) vmec::set_filter_blocks(config.aec, live::AutoDelay(delay_state).filter_blocks());
+  vmec::set_filter_blocks(config.aec,
+                          auto_delay ? live::AutoDelay(delay_state).filter_blocks()
+                                     : live::reach_blocks(seed.far_end_ms, *settings.stream_delay_ms));
   config.strip = strip;
   config.ref = ref;
   config.bypass = options.bypass;
@@ -737,9 +737,9 @@ int main(int argc, char** argv) {
           log("[%8.3f] the stream delay is auto; a adopts the suggestion only with a fixed delay\n",
               now);
         } else if (view.suggested) {
-          live.set_stream_delay_ms(*view.suggested);
-          log("[%8.3f] stream delay set to %d ms (suggested; lowest echo delay %.1f ms)\n", now,
-              *view.suggested, *view.min);
+          live.set_aec_config(*view.suggested, live::reach_blocks(seed.far_end_ms, *view.suggested));
+          log("[%8.3f] stream delay set to %s (suggested; lowest echo delay %.1f ms)\n", now,
+              blocks_text(live.stream_delay_ms(), live.filter_blocks()).c_str(), *view.min);
         } else {
           log("[%8.3f] no suggested stream delay yet\n", now);
         }

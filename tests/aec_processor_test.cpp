@@ -11,6 +11,8 @@
 // - Reconfigure: after 2 s at 44 ms / 21 blocks and a switch to 40 ms / 22 blocks, the active engine
 //   runs on until service() has built a 22-block standby; from the swap on, the output matches a
 //   fresh 40 ms / 22-block processor's output on the same input.
+// - Engine delay: measure_engine_delay() is the same at 21, 24 and 40 filter blocks, so a
+//   filter-length swap keeps the bypass delay line aligned.
 // - Real time: process() makes no heap allocation, including across the reset and the reconfigure.
 // - Stats: published every frame with stats_interval_frames = 1, with a delay estimate.
 
@@ -290,6 +292,22 @@ bool check_reconfigure() {
          stale_run.allocations + run.allocations == 0;
 }
 
+// LiveAec keeps a pipeline's bypass delay line across a filter-length swap, so APM's own delay must
+// not depend on the filter length.
+bool check_engine_delay() {
+  bool pass = true;
+  int first = -1;
+  for (int blocks : {21, 24, 40}) {
+    vmec::AecSettings settings = vmec::recommended_aec_settings();
+    vmec::set_filter_blocks(settings, blocks);
+    const int delay = vmec::measure_engine_delay(settings);
+    std::printf("engine delay at %d filter blocks: %d samples\n", blocks, delay);
+    if (first < 0) first = delay;
+    pass = pass && delay == first && delay > 0;
+  }
+  return pass;
+}
+
 }  // namespace
 
 int main() {
@@ -301,8 +319,9 @@ int main() {
   const bool recommended_ok = check_framing(vmec::recommended_aec_settings(), "recommended");
   const bool reset_ok = check_reset();
   const bool reconfigure_ok = check_reconfigure();
-  const bool pass =
-      bypass_ok && stereo_ok && mono_ok && recommended_ok && reset_ok && reconfigure_ok;
+  const bool engine_delay_ok = check_engine_delay();
+  const bool pass = bypass_ok && stereo_ok && mono_ok && recommended_ok && reset_ok &&
+                    reconfigure_ok && engine_delay_ok;
   std::printf("%s\n", pass ? "PASS" : "FAIL");
   return pass ? 0 : 1;
 }
