@@ -8,7 +8,10 @@
 //   at least 10 dB.
 // - Reset: after 2 s of another signal and a reset, the output matches a fresh processor's
 //   output on the same input. service() then destroys the retired engine and builds a new standby.
-// - Real time: process() makes no heap allocation, including across the reset.
+// - Reconfigure: after 2 s at 44 ms / 21 blocks and a switch to 40 ms / 22 blocks, the active engine
+//   runs on until service() has built a 22-block standby; from the swap on, the output matches a
+//   fresh 40 ms / 22-block processor's output on the same input.
+// - Real time: process() makes no heap allocation, including across the reset and the reconfigure.
 // - Stats: published every frame with stats_interval_frames = 1, with a delay estimate.
 
 #include "aec3_factory.h"
@@ -238,6 +241,55 @@ bool check_reset() {
          !second_service;
 }
 
+bool check_reconfigure() {
+  const Signals before = make_signals(2.0, 0.0, 7);
+  const Signals after = make_signals(4.0, 2.0, 1);
+  Signals joined = before;
+  joined.left.insert(joined.left.end(), after.left.begin(), after.left.end());
+  joined.right.insert(joined.right.end(), after.right.begin(), after.right.end());
+  joined.mic.insert(joined.mic.end(), after.mic.begin(), after.mic.end());
+
+  const vmec::AecSettings settings = vmec::recommended_aec_settings();
+  vmec::AecSettings target = settings;
+  target.stream_delay_ms = 40;
+  for (webrtc::EchoCanceller3Config* c : {&target.aec3, &*target.aec3_multichannel}) {
+    c->filter.refined.length_blocks = 22;
+    c->filter.coarse.length_blocks = 22;
+    c->filter.refined_initial.length_blocks = 22;
+    c->filter.coarse_initial.length_blocks = 22;
+  }
+  vmec::AecProcessor processor(settings);
+  vmec::AecProcessor fresh_processor(target);
+  const size_t split = before.mic.size();
+  run_processor(processor, joined, 0, split);
+
+  // Until service() runs, the standby still has 21 blocks: the active engine keeps running, and
+  // the standby is retired. Two frames are five 192-sample blocks.
+  processor.reconfigure(22, 40);
+  const Signals pending = make_signals(0.1, 0.0, 3);
+  const Run stale_run = run_processor(processor, pending, 0, kFrameSamples * 2);
+  const int blocks_pending = processor.stats().filter_blocks;
+  processor.service();  // destroys the retired standby and builds a 22-block one
+
+  const Run run = run_processor(processor, after, 0, after.mic.size());
+  const Run fresh_run = run_processor(fresh_processor, after, 0, after.mic.size());
+  const size_t latency = processor.latency_samples();
+  const size_t mismatches = count_mismatches(run.out.data() + latency, fresh_run.out.data() + latency,
+                                             fresh_run.out.size() - latency);
+  const vmec::AecStats stats = processor.stats();
+  std::printf(
+      "reconfigure 21 -> 22 blocks, 44 -> 40 ms: %d blocks while pending; then %zu mismatching "
+      "samples against a fresh 22-block processor, %d blocks, %llu reconfigurations, %llu resets, "
+      "%llu allocations in process()\n",
+      blocks_pending, mismatches, stats.filter_blocks,
+      static_cast<unsigned long long>(stats.reconfigurations),
+      static_cast<unsigned long long>(stats.resets),
+      static_cast<unsigned long long>(stale_run.allocations + run.allocations));
+  return blocks_pending == 21 && mismatches == 0 && stats.filter_blocks == 22 &&
+         stats.reconfigurations == 1 && stats.resets == 0 &&
+         stale_run.allocations + run.allocations == 0;
+}
+
 }  // namespace
 
 int main() {
@@ -248,7 +300,9 @@ int main() {
   const bool mono_ok = check_framing(mono, "mono reference");
   const bool recommended_ok = check_framing(vmec::recommended_aec_settings(), "recommended");
   const bool reset_ok = check_reset();
-  const bool pass = bypass_ok && stereo_ok && mono_ok && recommended_ok && reset_ok;
+  const bool reconfigure_ok = check_reconfigure();
+  const bool pass =
+      bypass_ok && stereo_ok && mono_ok && recommended_ok && reset_ok && reconfigure_ok;
   std::printf("%s\n", pass ? "PASS" : "FAIL");
   return pass ? 0 : 1;
 }

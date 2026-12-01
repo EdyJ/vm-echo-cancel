@@ -49,6 +49,10 @@ struct AecSettings {
 // must reach past the longest one plus the room's echo tail (128 ms here).
 AecSettings recommended_aec_settings();
 
+// The refined filter length, in 4 ms blocks, of the AEC3 configuration `settings` uses for its
+// reference channel count.
+int configured_filter_blocks(const AecSettings& settings);
+
 // The delay APM adds on top of AecProcessor::latency_samples() (AEC3's block framing and band
 // splitting), in samples: the lag that best aligns the output with the input for white noise at
 // the mic and a silent reference. Builds and runs a processor with `settings`; not real-time safe.
@@ -59,6 +63,8 @@ int measure_engine_delay(const AecSettings& settings);
 struct AecStats {
   uint64_t frames = 0;  // 10 ms frames processed
   uint64_t resets = 0;  // resets applied
+  uint64_t reconfigurations = 0;  // engines swapped in for another filter length
+  int32_t filter_blocks = 0;      // of the active engine
   uint64_t apm_errors = 0;
   double erl_db = std::numeric_limits<double>::quiet_NaN();
   double erle_db = std::numeric_limits<double>::quiet_NaN();
@@ -89,7 +95,9 @@ class AecFrameTap {
 // it with the mic as the live engine would.
 //
 // process() is real-time safe: no allocation, lock or wait. A reset swaps in a standby engine
-// built by service() on a worker thread, which also destroys the engine the swap retired.
+// built by service() on a worker thread, which also destroys the engine the swap retired. A new
+// filter length works the same way: service() builds the standby with it, and the swap applies the
+// stream delay that goes with it.
 class AecProcessor {
  public:
   static constexpr int kChannels = 2;
@@ -118,10 +126,21 @@ class AecProcessor {
   // Worker thread. Destroys a retired engine and builds the standby; returns whether it did either.
   bool service();
 
-  // Any thread. Replaces AecSettings::stream_delay_ms from the next frame on.
+  // Any thread. Replaces AecSettings::stream_delay_ms from the next frame on; while a filter length
+  // change is pending, from the swap on.
   void set_stream_delay_ms(int delay_ms) {
-    stream_delay_ms_.store(delay_ms, std::memory_order_relaxed);
+    stream_delay_ms_.store(delay_ms, std::memory_order_release);
   }
+
+  // Any thread. Moves to an engine whose adaptive filters (refined, coarse and their initial
+  // phases) are `filter_blocks` long, aligned to `stream_delay_ms`: the active engine keeps running
+  // with its delay until service() has built the standby, and the swap restarts adaptation.
+  void reconfigure(int filter_blocks, int stream_delay_ms) {
+    filter_blocks_.store(filter_blocks, std::memory_order_relaxed);
+    stream_delay_ms_.store(stream_delay_ms, std::memory_order_release);
+  }
+  // The filter length last requested; the settings' own until then.
+  int filter_blocks() const { return filter_blocks_.load(std::memory_order_relaxed); }
 
   // Any thread.
   AecStats stats() const { return stats_.load(); }
@@ -132,11 +151,12 @@ class AecProcessor {
  private:
   struct Engine;
 
-  static Engine* make_engine(const AecSettings& settings);
+  static Engine* make_engine(const AecSettings& settings, int filter_blocks);
   void process_frame();
   // Runs one frame through AEC3; returns whether linear_ holds its linear output.
   bool run_engine(Engine& engine);
-  void apply_pending_reset();
+  // Swaps in the standby for a reset or a new filter length.
+  void apply_pending_swap(int filter_blocks);
   void update_stats();
 
   const AecSettings settings_;
@@ -149,6 +169,7 @@ class AecProcessor {
   std::atomic<uint64_t> reset_requests_{0};
   uint64_t reset_requests_seen_ = 0;
   std::atomic<int> stream_delay_ms_;
+  std::atomic<int> filter_blocks_;
 
   // Input FIFO: one partial frame.
   std::vector<float> in_mic_;
