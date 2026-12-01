@@ -2,6 +2,7 @@
 
 #include "vmremote.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,9 @@ class Connection {
   // Unregisters and logs out.
   void close(std::vector<Event>* events);
 
+  // Called with VoiceMeeter running, right before each registration attempt.
+  void set_before_register(std::function<void()> f) { before_register_ = std::move(f); }
+
   bool registered() const { return registered_; }
   bool voicemeeter_running() const { return running_; }
   // Registrations so far, the first included.
@@ -59,6 +63,7 @@ class Connection {
   const T_VBVMR_VBAUDIOCALLBACK callback_;
   void* const user_;
   const Options options_;
+  std::function<void()> before_register_;
 
   double next_poll_ = -1e300;
   double next_register_ = -1e300;

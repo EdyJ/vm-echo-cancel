@@ -19,10 +19,14 @@ struct VoicemeeterInfo {
   bool parameters_ready = false;
 };
 
-// VBVMR_Login, then waits for the first VBVMR_IsParametersDirty() == 1 (parameters read before it
-// return defaults) and reads the type, version and strip 1's Patch Insert. On failure logs out and
-// sets `error`.
+// VBVMR_Login, then read_info(). On failure, VoiceMeeter not running included, logs out and sets
+// `error`.
 bool login(const T_VBVMR_INTERFACE& api, VoicemeeterInfo& info, std::string& error);
+
+// Logged in with VoiceMeeter running: waits up to 2 s for the first VBVMR_IsParametersDirty() == 1
+// (parameters read before it return defaults) and reads the type, version and strip 1's Patch
+// Insert.
+void read_info(const T_VBVMR_INTERFACE& api, VoicemeeterInfo& info);
 
 // A string parameter such as "Strip[0].device.name", in UTF-8 without surrounding blanks; nullopt
 // if VoiceMeeter does not return it.

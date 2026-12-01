@@ -73,3 +73,7 @@ add_test(NAME connection COMMAND connection)
 add_executable(watchdog_policy watchdog_policy_test.cpp)
 target_link_libraries(watchdog_policy PRIVATE vm_aec_core)
 add_test(NAME watchdog_policy COMMAND watchdog_policy)
+
+add_executable(worker worker_test.cpp)
+target_link_libraries(worker PRIVATE vm_aec_core)
+add_test(NAME worker COMMAND worker)

@@ -39,6 +39,7 @@ bool Connection::log_in(std::vector<Event>& events) {
 }
 
 void Connection::register_callback(double now, std::vector<Event>& events) {
+  if (before_register_) before_register_();
   char name[64] = {};
   std::snprintf(name, sizeof name, "%s", kClientName);
   const long result = api_.VBVMR_AudioCallbackRegister(
