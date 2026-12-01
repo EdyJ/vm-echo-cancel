@@ -38,7 +38,8 @@ struct RuntimeOptions {
   bool record = false;
   std::filesystem::path record_dir;
   std::string record_base_name;
-  bool status_lines = true;  // the status line once a second on the console
+  // Receives the status line once a second, without a newline; none when empty.
+  std::function<void(const std::string& line)> status;
 };
 
 // vm_aec without a front end: echo cancellation in VoiceMeeter's callback, kept connected
@@ -47,7 +48,7 @@ struct RuntimeOptions {
 // tray app drive it from their main thread.
 class Runtime {
  public:
-  // Receives each console line, newline included: events, status lines and diagnostics.
+  // Receives each console line, newline included: events and diagnostics.
   using Console = std::function<void(const std::string& line)>;
 
   Runtime(RuntimeOptions options, Console console);

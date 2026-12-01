@@ -453,7 +453,7 @@ void Runtime::status_tick(double now) {
     hour_->echo_max = std::max(hour_->echo_max.value_or(*view.level), *view.level);
   }
 
-  if (options_.status_lines) {
+  if (options_.status) {
     const char* mode = quiet ? "NO CALLS"
                        : c.watchdog_tripped ? (watchdog_.latched() ? "WATCHDOG!" : "WATCHDOG")
                        : live_->bypass()    ? "BYPASS"
@@ -474,7 +474,7 @@ void Runtime::status_tick(double now) {
     std::snprintf(line, sizeof line,
                   "[%8.1f] %-9s delay %d ms, %d blocks, %s%s | ERL %.1f ERLE %.1f dB | IN %s | OUT "
                   "%s | ref miss %llu unused %llu | drops ev %llu rec %llu trk %llu | pauses "
-                  "%llu%s\n",
+                  "%llu%s",
                   now, mode, live_->stream_delay_ms(), s.filter_blocks, delay_mode().c_str(),
                   echo.c_str(), s.erl_db, s.erle_db, window_[0].text().c_str(),
                   window_[1].text().c_str(), static_cast<unsigned long long>(c.ref_missing),
@@ -483,7 +483,7 @@ void Runtime::status_tick(double now) {
                   static_cast<unsigned long long>(probe_->audio_drops.load()),
                   static_cast<unsigned long long>(c.tracker_drops),
                   static_cast<unsigned long long>(pauses_), rec);
-    console_(line);
+    options_.status(line);
   }
   window_[0].reset();
   window_[1].reset();
