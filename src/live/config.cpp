@@ -281,21 +281,32 @@ std::string StateFile::text() const {
   std::string out =
       "; Stream delay learned by vm_aec for each pair of mic and speaker devices.\n"
       "; Written by vm_aec; delete a [pair] section to make it learn that pair again.\n";
-  for (const Entry& e : entries_) {
-    const DelayState& s = e.state;
-    char numbers[256];
-    std::snprintf(numbers, sizeof numbers,
-                  "stage = %s\nstream_delay_ms = %d\nfar_end_ms = %d\nstage_seconds = %.0f\n"
-                  "stage_windows = %d\n",
-                  stage_key(s.stage), s.stream_delay_ms, s.far_end_ms, s.stage_seconds,
-                  s.stage_windows);
-    char lowest[32] = "";
-    if (s.lowest_ms) std::snprintf(lowest, sizeof lowest, "%.1f", *s.lowest_ms);
+  for (const Entry& e : entries_)
     out += "\n[pair]\nstrip_device = " + e.pair.strip_device +
-           "\nreference_device = " + e.pair.reference_device + "\n" + numbers +
-           "lowest_ms = " + lowest + "\nupdated = " + e.updated + "\n";
-  }
+           "\nreference_device = " + e.pair.reference_device + "\n" + state_text(e.state) +
+           "updated = " + e.updated + "\n";
   return out;
+}
+
+std::string StateFile::state_text(const DelayState& s) {
+  char numbers[256];
+  std::snprintf(numbers, sizeof numbers,
+                "stage = %s\nstream_delay_ms = %d\nfar_end_ms = %d\nstage_seconds = %.0f\n"
+                "stage_windows = %d\n",
+                stage_key(s.stage), s.stream_delay_ms, s.far_end_ms, s.stage_seconds,
+                s.stage_windows);
+  char lowest[32] = "";
+  if (s.lowest_ms) std::snprintf(lowest, sizeof lowest, "%.1f", *s.lowest_ms);
+  return std::string(numbers) + "lowest_ms = " + lowest + "\n";
+}
+
+bool StateFile::store(const std::filesystem::path& path, const DevicePair& pair,
+                      const DelayState& state, const std::string& updated, std::string& error) {
+  if (!pair.complete()) return true;
+  const auto saved = find(pair);
+  if (saved && state_text(*saved) == state_text(state)) return true;
+  put(pair, state, updated);
+  return save(path, error);
 }
 
 bool StateFile::save(const std::filesystem::path& path, std::string& error) const {

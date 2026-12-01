@@ -73,9 +73,16 @@ class StateFile {
   // Stores `state` for `pair` as of `updated` (local "yyyy-mm-dd hh:mm:ss"); keeps the kMaxPairs
   // most recently updated pairs. An incomplete pair is not stored.
   void put(const DevicePair& pair, const DelayState& state, const std::string& updated);
+  // put() and save(), unless the pair's entry would read the same in the file: then the file is
+  // left untouched. A learned state changes only when its delay moves.
+  bool store(const std::filesystem::path& path, const DevicePair& pair, const DelayState& state,
+             const std::string& updated, std::string& error);
   size_t size() const { return entries_.size(); }
 
  private:
+  // An entry's lines after the device names, as the file holds them.
+  static std::string state_text(const DelayState& state);
+
   struct Entry {
     DevicePair pair;
     DelayState state;

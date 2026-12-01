@@ -296,9 +296,10 @@ void Runtime::apply_pair(const DevicePair& pair, bool first) {
 
 void Runtime::save_state() {
   if (!auto_delay_ || !pair_.complete()) return;
-  if (const auto s = worker_->auto_state()) state_file_.put(pair_, *s, local_time_text());
+  const auto s = worker_->auto_state();
   std::string error;
-  if (!state_file_.save(options_.state_file, error)) event("error", "state: %s", error.c_str());
+  if (s && !state_file_.store(options_.state_file, pair_, *s, local_time_text(), error))
+    event("error", "state: %s", error.c_str());
 }
 
 std::string Runtime::delay_mode() {
