@@ -61,3 +61,7 @@ set_tests_properties(auto_delay_replay PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(resync_detector resync_detector_test.cpp)
 target_link_libraries(resync_detector PRIVATE vmec_aec)
 add_test(NAME resync_detector COMMAND resync_detector)
+
+add_executable(event_log event_log_test.cpp)
+target_link_libraries(event_log PRIVATE vm_aec_core)
+add_test(NAME event_log COMMAND event_log)
