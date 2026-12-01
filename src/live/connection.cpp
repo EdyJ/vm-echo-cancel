@@ -77,7 +77,7 @@ void Connection::poll(double now, double last_callback, std::vector<Event>& even
   const bool running = api_.VBVMR_GetVoicemeeterType(&type) == 0;
   if (!running_known_ || running != running_) {
     if (running_known_ || !running)
-      events.push_back({"connect", running ? "VoiceMeeter is running"
+      events.push_back({"connect", running ? "VoiceMeeter is back"
                                            : "VoiceMeeter is not running; waiting for it"});
     if (running) running_since_ = now;
     running_ = running;
