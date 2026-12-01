@@ -57,3 +57,7 @@ target_link_libraries(auto_delay_replay PRIVATE vm_aec_core)
 target_compile_definitions(auto_delay_replay PRIVATE VMEC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME auto_delay_replay COMMAND auto_delay_replay)
 set_tests_properties(auto_delay_replay PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(resync_detector resync_detector_test.cpp)
+target_link_libraries(resync_detector PRIVATE vmec_aec)
+add_test(NAME resync_detector COMMAND resync_detector)
