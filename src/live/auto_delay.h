@@ -47,7 +47,8 @@ DelayState seed_delay_state();
 // level, with fast_blocks: the window reaches as far past that level as default_blocks reach past
 // the stream delay. If the level was near the top of the sawtooth, the down-rule follows the drift.
 // After settle_seconds of audio and settle_windows accepted windows on that guess, the delay goes
-// one block below the lowest level, with default_blocks, which sets the far end.
+// one block below the lowest level, with default_blocks; that sets the far end, never nearer than
+// min_far_end_ms. A learned state given with a nearer far end is moved out to min_far_end_ms.
 //
 // Then:
 // - Down one block when the level comes within margin_ms of the stream delay (also while
@@ -72,6 +73,7 @@ class AutoDelay {
     int settle_windows = 100;
     double settle_margin_ms = 4.0;
     int default_blocks = 21;
+    int min_far_end_ms = 128;  // the seed's far end
   };
 
   enum class Reason { FastGuess, Settled, Down, Up };

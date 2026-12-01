@@ -12,6 +12,8 @@
 // - first run with the echo at 120 ms: the fast guess after 10 accepted windows, then one block
 //   below the lowest level with 21 blocks after an hour and 100 accepted windows; the same split
 //   over three runs through the saved state; settling waits for its accepted windows;
+// - first run with the echo at 43.9 ms: settles at 36 ms with 23 blocks, keeping the 128 ms far
+//   end; a learned state with a 120 ms far end loads with 128 ms;
 // - the tracker and the controller together on a speech-like echo at 120 ms: the fast guess lands
 //   within 60 s.
 
@@ -197,6 +199,23 @@ void test_first_run() {
          "learned, far end 200 ms");
 }
 
+// The validation day's band: lowest echo delay 43.9 ms.
+void test_settle_keeps_far_end() {
+  std::printf("first run, echo at 43.9 ms:\n");
+  AutoDelay c{DelayState()};
+  Feed f(c);
+  f.constant(43.9, 3610);
+  expect(f.changes.size() == 2 && f.changes[1].reason == Reason::Settled &&
+             f.changes[1].to_ms == 36 && f.changes[1].to_blocks == 23,
+         "settles at 36 ms / 23 blocks");
+  expect(c.state().far_end_ms == 128, "far end stays at 128 ms");
+
+  AutoDelay loaded(learned(36, 120));
+  expect(loaded.state().far_end_ms == 128 && loaded.stream_delay_ms() == 36 &&
+             loaded.filter_blocks() == 23,
+         "a learned 36 ms / 120 ms far end loads as 36 ms / 23 blocks");
+}
+
 void test_first_run_split() {
   std::printf("first run over three runs:\n");
   const AutoDelay::Options o;
@@ -276,6 +295,7 @@ int main() {
   test_cap();
   test_fixed_reach();
   test_first_run();
+  test_settle_keeps_far_end();
   test_first_run_split();
   test_settle_needs_windows();
   test_tracker_120ms();
