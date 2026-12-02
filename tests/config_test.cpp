@@ -72,6 +72,14 @@ void test_config() {
   expect(config.log_folder.empty() && config.log_max_size_kb == 1024 && config.log_files == 5,
          "log defaults");
   expect(config.replay_seconds == 60 && config.replay_folder.empty(), "replay defaults");
+  expect(config.ns.engine == vmec::NsEngine::kRnnoise && config.ns.level == vmec::NsLevel::kModerate,
+         "noise suppression defaults: rnnoise, moderate");
+  Config ns;
+  expect(live::parse_config("[ns]\nengine = WebRTC\nlevel = very_high\n", ns, error) &&
+             ns.ns.engine == vmec::NsEngine::kWebRtc && ns.ns.level == vmec::NsLevel::kVeryHigh,
+         "noise suppression webrtc, very_high");
+  expect(live::parse_config("[ns]\nengine = off\n", ns, error) && ns.ns.engine == vmec::NsEngine::kOff,
+         "noise suppression off");
   Config replay;
   expect(live::parse_config("[replay]\nseconds = 120\nfolder = %SystemRoot%\\replays\n", replay,
                             error) &&
@@ -87,6 +95,8 @@ void test_config() {
   expect(fails_with("[aec]\nstream_delay = 44 ms\n", "stream_delay must be"), "44 ms rejected");
   expect(fails_with("[aec]\n\nstreamdelay = 44\n", "line 3: unknown setting"), "typo rejected");
   expect(fails_with("[routing\n", "line 1"), "bad header rejected");
+  expect(fails_with("[ns]\nengine = deepfilter\n", "engine must be"), "unknown engine rejected");
+  expect(fails_with("[ns]\nlevel = max\n", "level must be"), "unknown level rejected");
   expect(fails_with("strip\n", "expected key = value"), "line without = rejected");
 }
 

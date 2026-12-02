@@ -29,6 +29,11 @@ std::string upper(std::string s) {
   return s;
 }
 
+std::string lower(std::string s) {
+  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
 bool parse_int(const std::string& text, int low, int high, int& value) {
   if (text.empty()) return false;
   char* end = nullptr;
@@ -118,6 +123,13 @@ const char* const kDefaultConfigText =
     "; auto learns it for each pair of mic and speaker devices and keeps it in state.ini.\n"
     "stream_delay = auto\n"
     "\n"
+    "[ns]\n"
+    "; Noise suppression after echo cancellation: rnnoise, webrtc or off. The tray menu switches\n"
+    "; it on and off while running.\n"
+    "engine = rnnoise\n"
+    "; WebRTC's strength: low, moderate, high or very_high.\n"
+    "level = moderate\n"
+    "\n"
     "[replay]\n"
     "; Seconds of mic, reference and output kept in memory; s saves them for aec_harness --live.\n"
     "seconds = 60\n"
@@ -157,6 +169,16 @@ bool parse_config(const std::string& text, Config& config, std::string& error) {
         config.stream_delay_ms = ms;
       } else {
         error = where + "stream_delay must be auto or 0-" + std::to_string(kMaxStreamDelayMs);
+        return false;
+      }
+    } else if (name == "ns.engine") {
+      if (!vmec::parse_ns_engine(lower(e.value), config.ns.engine)) {
+        error = where + "engine must be rnnoise, webrtc or off";
+        return false;
+      }
+    } else if (name == "ns.level") {
+      if (!vmec::parse_ns_level(lower(e.value), config.ns.level)) {
+        error = where + "level must be low, moderate, high or very_high";
         return false;
       }
     } else if (name == "replay.seconds") {

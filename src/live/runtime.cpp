@@ -224,15 +224,23 @@ bool Runtime::start(std::string& error) {
     config.aec.stream_delay_ms = *s.stream_delay_ms;
     vmec::set_filter_blocks(config.aec, reach_blocks(seed_.far_end_ms, *s.stream_delay_ms));
   }
+  config.aec.ns = s.ns;
   config.strip = options_.strip;
   config.ref = options_.ref;
   config.bypass = options_.bypass;
   live_ = std::make_unique<LiveAec>(config, 48000, 192);
-  event("config", "AEC: recommended settings, %s; output delay %d samples (FIFO %d + APM %d) at "
-        "48 kHz / 192",
+  const int ns_delay = std::max(0, live_->ns_delay_samples());
+  event("config", "AEC: recommended settings, %s; output delay %d samples (FIFO %d + APM %d + "
+        "noise suppression %d) at 48 kHz / 192",
         blocks_text(live_->stream_delay_ms(), live_->filter_blocks()).c_str(),
         live_->latency_samples() + live_->engine_delay_samples(), live_->latency_samples(),
-        live_->engine_delay_samples());
+        live_->engine_delay_samples() - ns_delay, ns_delay);
+  if (s.ns.engine == vmec::NsEngine::kOff)
+    event("config", "noise suppression: off in the settings");
+  else
+    event("config", "noise suppression: %s%s%s, on", vmec::ns_engine_name(s.ns.engine),
+          s.ns.engine == vmec::NsEngine::kWebRtc ? " " : "",
+          s.ns.engine == vmec::NsEngine::kWebRtc ? vmec::ns_level_name(s.ns.level) : "");
   replay_ = std::make_unique<probe::ReplayBuffer>(s.replay_seconds, 48000, 192);
   replay_folder_ = s.replay_folder.empty() ? local_folder() / "replays" : s.replay_folder;
   event("config", "replay buffer: the last %d s in memory (%.0f MB); s saves it to %s",
@@ -464,6 +472,7 @@ void Runtime::status_tick(double now) {
   status_.echo_ms = view.level;
   status_.low_delay = low_delay_;
   status_.erle_db = s.erle_db;
+  status_.ns = has_ns() ? std::optional<bool>(live_->ns_enabled()) : std::nullopt;
   hour_->seconds[static_cast<int>(status_.mode)] += kStatusSeconds;
   const uint64_t reference_seconds = worker_->reference_seconds();
   if (reference_seconds != reference_seconds_seen_ && status_.mode == Mode::Aec &&
@@ -493,10 +502,11 @@ void Runtime::status_tick(double now) {
     if (writer_) std::snprintf(rec, sizeof rec, " | rec %.0f s", writer_->seconds_recorded());
     char line[1024];
     std::snprintf(line, sizeof line,
-                  "[%8.1f] %-9s delay %d ms, %d blocks, %s%s | ERL %.1f ERLE %.1f dB | IN %s | OUT "
-                  "%s | ref miss %llu unused %llu | drops ev %llu rec %llu trk %llu | pauses "
+                  "[%8.1f] %-9s %s | delay %d ms, %d blocks, %s%s | ERL %.1f ERLE %.1f dB | IN %s | "
+                  "OUT %s | ref miss %llu unused %llu | drops ev %llu rec %llu trk %llu | pauses "
                   "%llu%s",
-                  now, mode, live_->stream_delay_ms(), s.filter_blocks, status_.delay_mode.c_str(),
+                  now, mode, !status_.ns ? "NS -  " : *status_.ns ? "NS on " : "NS off",
+                  live_->stream_delay_ms(), s.filter_blocks, status_.delay_mode.c_str(),
                   echo.c_str(), s.erl_db, s.erle_db, window_[0].text().c_str(),
                   window_[1].text().c_str(), static_cast<unsigned long long>(c.ref_missing),
                   static_cast<unsigned long long>(c.ref_unused),
@@ -620,6 +630,15 @@ void Runtime::poll() {
 void Runtime::toggle_bypass() {
   live_->set_bypass(!live_->bypass());
   event("user", "bypass %s", live_->bypass() ? "on" : "off");
+}
+
+void Runtime::toggle_ns() {
+  if (!has_ns()) {
+    say("noise suppression is off in the settings ([ns] engine)");
+    return;
+  }
+  live_->set_ns_enabled(!live_->ns_enabled());
+  event("user", "noise suppression %s", live_->ns_enabled() ? "on" : "off");
 }
 
 void Runtime::adopt_suggestion() {

@@ -32,6 +32,8 @@ std::string tooltip_text(const RuntimeStatus& status) {
             "), echo " + (status.echo_ms ? one_decimal(*status.echo_ms) : "--") + " ms";
     if (status.low_delay) text += " too near";
     text += "\nERLE " + (std::isnan(status.erle_db) ? "--" : one_decimal(status.erle_db) + " dB");
+    if (status.ns && status.mode == RuntimeStatus::Mode::Aec)
+      text += *status.ns ? ", NS on" : ", NS off";
   }
   switch (status.replay) {
     case RuntimeStatus::Replay::None: break;

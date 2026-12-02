@@ -1,6 +1,7 @@
 #pragma once
 
 #include "auto_delay.h"
+#include "noise_suppressor.h"
 #include "probe.h"
 
 #include <filesystem>
@@ -15,7 +16,8 @@ struct Config {
   int strip = 1;                        // hardware input strip processed, 1-3
   std::string reference = "A1";         // bus used as the echo reference
   std::optional<int> stream_delay_ms;   // fixed; unset: auto
-  int replay_seconds = 60;              // kept in memory for a replay save
+  vmec::NsSettings ns{vmec::NsEngine::kRnnoise, vmec::NsLevel::kModerate};
+  int replay_seconds = 60;             // kept in memory for a replay save
   std::filesystem::path replay_folder;  // empty: local_folder() / "replays"
   std::filesystem::path log_folder;     // empty: local_folder() / "logs"
   int log_max_size_kb = 1024;           // per file, before rotation
