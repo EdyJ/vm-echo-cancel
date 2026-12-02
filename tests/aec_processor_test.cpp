@@ -13,7 +13,14 @@
 //   fresh 40 ms / 22-block processor's output on the same input.
 // - Engine delay: measure_engine_delay() is the same at 21, 24 and 40 filter blocks, so a
 //   filter-length swap keeps the bypass delay line aligned.
-// - Real time: process() makes no heap allocation, including across the reset and the reconfigure.
+// - Noise suppression, WebRTC NS at each level and RNNoise: switched off from 2 s to 5 s, the output
+//   is a processor without suppression's, delayed by the suppressor's delay, sample for sample;
+//   before and after, it matches a processor with the suppressor always on. measure_engine_delay()
+//   includes the suppressor's delay.
+// - Real time: process() makes no heap allocation, including across the reset, the reconfigure,
+//   and with each suppressor, switched both ways. Allocations are counted in operator new and in
+//   the CRT's malloc, calloc and realloc as this executable imports them, which covers the static
+//   libraries' C code.
 // - Stats: published every frame with stats_interval_frames = 1, with a delay estimate.
 
 #include "aec3_factory.h"
@@ -21,6 +28,8 @@
 #include "api/audio/audio_processing.h"
 #include "api/scoped_refptr.h"
 #include "test_signals.h"
+
+#include <windows.h>
 
 #include <atomic>
 #include <cstdio>
@@ -34,6 +43,69 @@ namespace {
 
 std::atomic<bool> g_count_allocations{false};
 std::atomic<uint64_t> g_allocations{0};
+
+void count_allocation() {
+  if (g_count_allocations.load(std::memory_order_relaxed))
+    g_allocations.fetch_add(1, std::memory_order_relaxed);
+}
+
+using MallocFn = void*(__cdecl*)(size_t);
+using CallocFn = void*(__cdecl*)(size_t, size_t);
+using ReallocFn = void*(__cdecl*)(void*, size_t);
+MallocFn g_malloc = nullptr;
+CallocFn g_calloc = nullptr;
+ReallocFn g_realloc = nullptr;
+
+void* __cdecl counting_malloc(size_t size) {
+  count_allocation();
+  return g_malloc(size);
+}
+void* __cdecl counting_calloc(size_t count, size_t size) {
+  count_allocation();
+  return g_calloc(count, size);
+}
+void* __cdecl counting_realloc(void* p, size_t size) {
+  count_allocation();
+  return g_realloc(p, size);
+}
+
+// Points this executable's import slots for malloc, calloc and realloc at the counting versions.
+// Returns how many slots it replaced.
+int hook_crt_allocations() {
+  auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  const IMAGE_DATA_DIRECTORY& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  int hooked = 0;
+  for (auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress);
+       d->Name != 0; ++d) {
+    const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + d->OriginalFirstThunk);
+    auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->FirstThunk);
+    for (; names->u1.AddressOfData != 0; ++names, ++slots) {
+      if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+      const char* name =
+          reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name;
+      void* replacement = nullptr;
+      if (std::strcmp(name, "malloc") == 0) {
+        g_malloc = reinterpret_cast<MallocFn>(slots->u1.Function);
+        replacement = reinterpret_cast<void*>(&counting_malloc);
+      } else if (std::strcmp(name, "calloc") == 0) {
+        g_calloc = reinterpret_cast<CallocFn>(slots->u1.Function);
+        replacement = reinterpret_cast<void*>(&counting_calloc);
+      } else if (std::strcmp(name, "realloc") == 0) {
+        g_realloc = reinterpret_cast<ReallocFn>(slots->u1.Function);
+        replacement = reinterpret_cast<void*>(&counting_realloc);
+      }
+      if (replacement == nullptr) continue;
+      DWORD protection = 0;
+      VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &protection);
+      slots->u1.Function = reinterpret_cast<ULONGLONG>(replacement);
+      VirtualProtect(&slots->u1.Function, sizeof(void*), protection, &protection);
+      ++hooked;
+    }
+  }
+  return hooked;
+}
 
 }  // namespace
 
@@ -308,9 +380,60 @@ bool check_engine_delay() {
   return pass;
 }
 
+bool check_ns(const vmec::NsSettings& ns) {
+  const Signals s = make_signals(4.0, 4.0, 1);
+  vmec::AecSettings plain_settings = vmec::recommended_aec_settings();
+  vmec::AecSettings settings = plain_settings;
+  settings.ns = ns;
+  vmec::AecProcessor plain(plain_settings), always(settings), switched(settings);
+  const size_t off_at = 2 * kSampleRate, on_at = 5 * kSampleRate, end = s.mic.size();
+
+  const Run plain_run = run_processor(plain, s, 0, end);
+  const Run always_run = run_processor(always, s, 0, end);
+  Run switched_run = run_processor(switched, s, 0, off_at);
+  switched.set_ns_enabled(false);
+  const Run off_run = run_processor(switched, s, off_at, on_at);
+  switched.set_ns_enabled(true);
+  const Run on_run = run_processor(switched, s, on_at, end);
+  switched_run.out.insert(switched_run.out.end(), off_run.out.begin(), off_run.out.end());
+  switched_run.out.insert(switched_run.out.end(), on_run.out.begin(), on_run.out.end());
+
+  // A switch applies from the next frame, which leaves the FIFO latency_samples() later.
+  const size_t latency = switched.latency_samples();
+  const size_t delay = switched.ns_delay_samples();
+  const size_t off_mismatches = count_mismatches(switched_run.out.data() + off_at + latency,
+                                                 plain_run.out.data() + off_at + latency - delay,
+                                                 on_at - off_at);
+  const size_t on_mismatches =
+      count_mismatches(switched_run.out.data(), always_run.out.data(), off_at + latency) +
+      count_mismatches(switched_run.out.data() + on_at + latency,
+                       always_run.out.data() + on_at + latency, end - on_at - latency);
+  const int engine_delay = vmec::measure_engine_delay(settings);
+  const int plain_delay = vmec::measure_engine_delay(plain_settings);
+  const uint64_t allocations = always_run.allocations + switched_run.allocations +
+                               off_run.allocations + on_run.allocations;
+  std::printf(
+      "noise suppression %s %s: delay %zu, %zu mismatching samples while off, %zu while on, "
+      "engine delay %d (%d without), %llu allocations in process()\n",
+      vmec::ns_engine_name(ns.engine),
+      ns.engine == vmec::NsEngine::kWebRtc ? vmec::ns_level_name(ns.level) : "", delay, off_mismatches,
+      on_mismatches, engine_delay, plain_delay, static_cast<unsigned long long>(allocations));
+  return switched.has_ns() && delay > 0 && off_mismatches == 0 && on_mismatches == 0 &&
+         engine_delay == plain_delay + static_cast<int>(delay) && allocations == 0;
+}
+
 }  // namespace
 
 int main() {
+  const int hooked = hook_crt_allocations();
+  g_allocations = 0;
+  g_count_allocations = true;
+  void* volatile probe = std::malloc(16);
+  std::free(probe);
+  g_count_allocations = false;
+  const bool hook_counts = g_allocations == 1;
+  std::printf("CRT allocation imports counted: %d, a malloc counted %s\n", hooked,
+              hook_counts ? "once" : "wrongly");
   const bool bypass_ok = check_bypass();
   vmec::AecSettings mono;
   mono.ref_channels = 1;
@@ -320,8 +443,13 @@ int main() {
   const bool reset_ok = check_reset();
   const bool reconfigure_ok = check_reconfigure();
   const bool engine_delay_ok = check_engine_delay();
-  const bool pass = bypass_ok && stereo_ok && mono_ok && recommended_ok && reset_ok &&
-                    reconfigure_ok && engine_delay_ok;
+  bool ns_ok = true;
+  for (vmec::NsLevel level : {vmec::NsLevel::kLow, vmec::NsLevel::kModerate, vmec::NsLevel::kHigh,
+                              vmec::NsLevel::kVeryHigh})
+    ns_ok = check_ns({vmec::NsEngine::kWebRtc, level}) && ns_ok;
+  ns_ok = check_ns({vmec::NsEngine::kRnnoise, vmec::NsLevel::kModerate}) && ns_ok;
+  const bool pass = hook_counts && bypass_ok && stereo_ok && mono_ok &&
+                    recommended_ok && reset_ok && reconfigure_ok && engine_delay_ok && ns_ok;
   std::printf("%s\n", pass ? "PASS" : "FAIL");
   return pass ? 0 : 1;
 }

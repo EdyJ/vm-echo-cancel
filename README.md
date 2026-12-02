@@ -26,7 +26,8 @@ The tests:
 
 - `smoke_aec3`: AEC3 on synthetic 10 ms frames at 48 kHz. It requires at least 10 dB of echo reduction and near-end passthrough within 1 dB.
 - `aec3_factory_parity`: AEC3 built by `Aec3Factory` with the default configuration gives the same output as APM's built-in AEC3, sample for sample, with identical and with decorrelated stereo references.
-- `aec_processor`: `AecProcessor`'s latency for several block sizes, bit-exact output against APM run on 10 ms frames (default and recommended settings), the standby-engine reset, the swap to another filter length, and no heap allocation inside `process()`.
+- `aec_processor`: `AecProcessor`'s latency for several block sizes, bit-exact output against APM run on 10 ms frames (default and recommended settings), the standby-engine reset, the swap to another filter length, noise suppression switched off and on again (sample for sample against a processor without it, delayed by its delay, and one with it always on), and no heap allocation inside `process()`, counted in `operator new` and in the CRT's `malloc`, `calloc` and `realloc`.
+- `noise_suppressor`: WebRTC NS at each level and RNNoise on a synthetic voice in white noise: the declared delay, at least 6 dB less noise, the voice within 3 dB.
 - `spsc_ring`: the lock-free single-producer/single-consumer ring across two threads.
 - `wav_writer`: float32 WAV header and samples, before and after close.
 - `wav_reader`: reads back a `WavWriter` file, whole and in pieces, and rejects non-float files.
@@ -108,7 +109,7 @@ build\src\live\Release\vm_aec_console.exe [--config FILE] [--state FILE] [--stre
 
 ## AEC processing unit
 
-`src/aec` holds what the live add-on runs on the audio thread: `AecProcessor` takes VoiceMeeter's stereo mic and reference blocks, regroups them into AEC3's 10 ms frames and returns the processed mic, 384 samples later for 192-sample blocks. APM adds about 430 samples of its own. `process()` never allocates, locks or waits. A reset swaps in a standby engine that `service()` builds and destroys on a worker thread, and AEC3's statistics are published through a seqlock. `recommended_aec_settings()` holds the configuration tuned in M2; `Aec3Factory` is what lets APM use an `EchoCanceller3Config` other than the default, and is the only code compiled against AEC3's internal headers.
+`src/aec` holds what the live add-on runs on the audio thread: `AecProcessor` takes VoiceMeeter's stereo mic and reference blocks, regroups them into AEC3's 10 ms frames and returns the processed mic, 384 samples later for 192-sample blocks. APM adds about 430 samples of its own. `AecSettings::ns` adds noise suppression on AEC3's output, at 48 kHz only: WebRTC NS (a second APM with only its noise suppressor, levels `low` to `very_high`, 333 samples more) or RNNoise (960 samples more). Switched off, AEC3's output goes through a delay line of the same length instead, so switching never shifts the output. `process()` never allocates, locks or waits. A reset swaps in a standby engine that `service()` builds and destroys on a worker thread, and AEC3's statistics are published through a seqlock. `recommended_aec_settings()` holds the configuration tuned in M2; `Aec3Factory` is what lets APM use an `EchoCanceller3Config` other than the default, and is the only code compiled against AEC3's internal headers.
 
 ## AEC harness
 
@@ -129,4 +130,5 @@ build\src\harness\Release\aec_harness.exe [--captures DIR] [--manifest FILE] [--
 ## Dependencies
 
 - [webrtc-audio-processing](https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing) 2.1: fetched as a SHA256-pinned release tarball and built with Meson as a static `/MD` release library; see `cmake/webrtc_apm.cmake` and `cmake/patches/`.
+- [RNNoise](https://github.com/xiph/rnnoise) 0.2 (BSD-3-Clause): fetched as a SHA256-pinned release tarball, which includes the default model, and built by CMake with its SSE2 code; see `cmake/rnnoise.cmake`.
 - [Voicemeeter-SDK](https://github.com/vburel2018/Voicemeeter-SDK): `VoicemeeterRemote.h`, vendored in `third_party/voicemeeter/`.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "aec3_factory.h"
+#include "noise_suppressor.h"
 #include "seqlock.h"
 
 #include "api/audio/echo_canceller3_config.h"
@@ -39,6 +40,8 @@ struct AecSettings {
   // Used instead of `aec3` when ref_channels is 2; unset: `aec3` in both cases.
   std::optional<webrtc::EchoCanceller3Config> aec3_multichannel =
       Aec3Factory::default_multichannel_config();
+  // After AEC3, at 48 kHz only; switched on and off with AecProcessor::set_ns_enabled().
+  NsSettings ns;
 };
 
 // The M2 tuning on the reference machine (C270 on strip 1, X4 on A1), with M3's delay margin: AEC3
@@ -56,9 +59,10 @@ int configured_filter_blocks(const AecSettings& settings);
 // configurations.
 void set_filter_blocks(AecSettings& settings, int blocks);
 
-// The delay APM adds on top of AecProcessor::latency_samples() (AEC3's block framing and band
-// splitting), in samples: the lag that best aligns the output with the input for white noise at
-// the mic and a silent reference. Builds and runs a processor with `settings`; not real-time safe.
+// The delay the engines add on top of AecProcessor::latency_samples(), in samples: APM's own
+// (AEC3's block framing and band splitting), measured as the lag that best aligns the output with
+// the input for white noise at the mic and a silent reference, plus the noise suppressor's. Builds
+// and runs a processor with `settings`; not real-time safe.
 int measure_engine_delay(const AecSettings& settings);
 
 // Published by the audio thread every `stats_interval_frames` frames and after each reset. The
@@ -78,8 +82,11 @@ struct AecStats {
 // One processed frame, for offline analysis.
 struct AecFrame {
   uint64_t index;
-  const float* mic;     // mono input, frame_samples()
-  const float* out;     // frame_samples()
+  const float* mic;      // mono input, frame_samples()
+  const float* out;      // frame_samples()
+  // AEC3's output before noise suppression, delayed by the suppressor's delay so that it lines up
+  // with `out`; `out` itself without a suppressor.
+  const float* aec_out;
   const float* linear;  // linear filter output, 0-8 kHz at 16 kHz, kLinearSamples; or nullptr
 };
 
@@ -95,7 +102,9 @@ class AecFrameTap {
 // Runs AEC3 on VoiceMeeter-sized blocks: stereo mic in (averaged to mono), stereo reference in,
 // stereo out (the processed mono on both channels). A FIFO regroups blocks into AEC3's 10 ms frames
 // and delays the output by latency_samples(). The reference is used as given: the caller aligns
-// it with the mic as the live engine would.
+// it with the mic as the live engine would. With AecSettings::ns, a noise suppressor runs on AEC3's
+// output; switched off, AEC3's output is delayed by the suppressor's delay instead, so switching
+// never shifts the output in time.
 //
 // process() is real-time safe: no allocation, lock or wait. A reset swaps in a standby engine
 // built by service() on a worker thread, which also destroys the engine the swap retired. A new
@@ -145,6 +154,14 @@ class AecProcessor {
   // The filter length last requested; the settings' own until then.
   int filter_blocks() const { return filter_blocks_.load(std::memory_order_relaxed); }
 
+  // Whether AecSettings::ns built a suppressor (not for engine off, nor away from 48 kHz).
+  bool has_ns() const { return ns_ != nullptr; }
+  // The suppressor's delay, included in measure_engine_delay(); 0 without one.
+  int ns_delay_samples() const { return ns_ ? ns_->delay_samples() : 0; }
+  // Any thread. On by default; applies from the next frame. The suppressor keeps running while off.
+  void set_ns_enabled(bool enabled) { ns_enabled_.store(enabled, std::memory_order_relaxed); }
+  bool ns_enabled() const { return ns_enabled_.load(std::memory_order_relaxed); }
+
   // Any thread.
   AecStats stats() const { return stats_.load(); }
 
@@ -186,6 +203,12 @@ class AecProcessor {
 
   std::vector<float> frame_out_;
   std::array<float, kLinearSamples> linear_{};
+
+  std::unique_ptr<NoiseSuppressor> ns_;
+  std::atomic<bool> ns_enabled_{true};
+  // AEC3's output delayed by the suppressor's delay: the newest frame at the end.
+  std::vector<float> ns_dry_line_;
+  std::vector<float> ns_dry_;  // one frame
 
   AecStats current_;
   Seqlock<AecStats> stats_;
