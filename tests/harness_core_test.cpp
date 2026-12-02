@@ -3,8 +3,9 @@
 //   10 kHz; gcc_phat_delay() finds a known delay.
 // - stoi(): 1 for identical and for scaled signals, decreasing as noise is added.
 // - Json: a sidecar-like document.
-// - RecordingSet: a mix, a mic shift and a gap built from small WAV pairs in a temp directory, and
-//   a vm_aec recording whose out file is aligned with the mic and whose bypass is read.
+// - RecordingSet: a mix, a mic shift, a gap and a recording cut to an interval with a segment,
+//   built from small WAV pairs in a temp directory, and a vm_aec recording whose out file is
+//   aligned with the mic and whose bypass is read.
 
 #include "clips.h"
 #include "dsp.h"
@@ -138,7 +139,9 @@ bool test_recording_set() {
   write_pair(dir, "near", ones, zeros);
   std::ofstream(dir / "set.json") << R"({"format": 1, "recordings": [
       {"name": "far", "base": "far", "kind": "far-end"},
-      {"name": "near", "base": "near", "kind": "near-end"}],
+      {"name": "near", "base": "near", "kind": "near-end"},
+      {"name": "cut", "base": "far", "kind": "far-end", "start": 0.5, "end": 1.5,
+       "segments": [{"name": "a", "start": 0.0, "end": 0.25}]}],
     "synthetic": [
       {"name": "mix", "type": "mix", "far": "far", "near": "near", "near_start": 1.0},
       {"name": "shift", "type": "mic-shift", "source": "far",
@@ -147,9 +150,10 @@ bool test_recording_set() {
 
   harness::RecordingSet set;
   std::string error;
-  harness::Clip mix, shift, gap;
+  harness::Clip mix, shift, gap, part;
   const bool loaded = set.load(dir / "set.json", dir, error) && set.build("mix", mix, error) &&
-                      set.build("shift", shift, error) && set.build("gap", gap, error);
+                      set.build("shift", shift, error) && set.build("gap", gap, error) &&
+                      set.build("cut", part, error);
   if (!loaded) std::printf("      %s\n", error.c_str());
   bool ok = loaded;
   if (ok) {
@@ -166,9 +170,14 @@ bool test_recording_set() {
     ok = ok && gap.mic.size() == n - cut && gap.mic[start] == ramp[start + cut] &&
          gap.ref[1][start] == ramp[start + cut] && gap.events.size() == 1 &&
          gap.events[0].type == "pause";
+    // 0.5 s and 1.5 s rounded down to blocks.
+    const size_t from = kSampleRate / 2 / 192 * 192, to = kSampleRate * 3 / 2 / 192 * 192;
+    ok = ok && part.mic.size() == to - from && part.mic[0] == ramp[from] &&
+         part.ref[1][to - from - 1] == ramp[to - 1] && part.segments.size() == 1 &&
+         part.segments[0].name == "a" && part.segments[0].end == 0.25;
   }
   fs::remove_all(dir);
-  return check(ok, "recording set builds mix, mic-shift and gap clips");
+  return check(ok, "recording set builds mix, mic-shift, gap and cut clips");
 }
 
 // A vm_aec recording: out holds half the mic, `delay` samples late, with bypass from 1.0 to 1.5 s

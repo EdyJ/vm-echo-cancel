@@ -44,6 +44,8 @@ class Recorder final : public vmec::AecFrameTap {
       : processor_(processor), result_(result) {}
 
   void on_frame(const vmec::AecFrame& frame) override {
+    if (record_aec_out)
+      aec_out.insert(aec_out.end(), frame.aec_out, frame.aec_out + processor_.frame_samples());
     if (frame.linear)
       result_.linear.insert(result_.linear.end(), frame.linear,
                             frame.linear + vmec::AecProcessor::kLinearSamples);
@@ -53,6 +55,9 @@ class Recorder final : public vmec::AecFrameTap {
     result_.frames.push_back({static_cast<float>(stats.erl_db),
                               static_cast<float>(stats.erle_db), stats.delay_ms});
   }
+
+  bool record_aec_out = false;
+  std::vector<float> aec_out;  // AEC3's output before noise suppression, before the FIFO
 
  private:
   const vmec::AecProcessor& processor_;
@@ -399,6 +404,73 @@ Values talk_metrics(const Frames& fr) {
   return {{"seconds", n * fr.seconds_per_frame}, {"talk_level_change_db", ratio_db(out, mic)}};
 }
 
+// Noise suppression over frames [first, last): level changes of the output against AEC3's output
+// before suppression, `aec` (per-frame powers like fr.out). Quiet frames: no reference and within
+// 3 dB of the 10th percentile of AEC3's output there (steady noise in pauses). Noise frames: no
+// reference and no near end as annotated (typing, knocks and the like included). Speech frames:
+// near end annotated and 10 dB above that percentile.
+Values ns_metrics(const Clip& clip, const Processed& processed, const Frames& fr,
+                  const std::vector<double>& aec, size_t first, size_t last) {
+  last = std::min(last, fr.count);
+  std::vector<double> quiet_levels;
+  for (size_t f = first; f < last; ++f)
+    if (!fr.far_active[f]) quiet_levels.push_back(to_db(aec[f]));
+  const double floor = percentile(quiet_levels, 0.1);
+
+  struct Sum {
+    double out = 0, aec = 0;
+    size_t n = 0;
+    void add(double o, double a) {
+      out += o;
+      aec += a;
+      ++n;
+    }
+    double change() const { return n ? ratio_db(out, aec) : kNaN; }
+  } quiet, noise, speech, far;
+  for (size_t f = first; f < last; ++f) {
+    const double level = to_db(aec[f]);
+    if (!fr.far_active[f] && level < floor + 3.0) quiet.add(fr.out[f], aec[f]);
+    if (!fr.far_active[f] && !fr.near_active[f]) noise.add(fr.out[f], aec[f]);
+    if (fr.near_active[f] && level > floor + 10.0) speech.add(fr.out[f], aec[f]);
+    if (fr.far_only[f]) far.add(fr.out[f], aec[f]);
+  }
+  // 100 ms windows of noise frames: the loud end shows what transients keep.
+  std::vector<double> out_windows, aec_windows;
+  for (size_t f = first; f + 10 <= last; f += 10) {
+    double o = 0, a = 0;
+    bool all = true;
+    for (size_t k = f; k < f + 10; ++k) {
+      all = all && !fr.far_active[k] && !fr.near_active[k];
+      o += fr.out[k];
+      a += aec[k];
+    }
+    if (!all) continue;
+    out_windows.push_back(to_db(o / 10));
+    aec_windows.push_back(to_db(a / 10));
+  }
+  double stoi_vs_aec = kNaN;
+  if (speech.n >= 100) {
+    const size_t frame = clip.sample_rate / 100;
+    const auto a = processed.aec_out.begin(), o = processed.out.begin();
+    stoi_vs_aec = stoi(std::vector<float>(a + first * frame, a + last * frame),
+                       std::vector<float>(o + first * frame, o + last * frame), clip.sample_rate);
+  }
+  return {{"seconds", (last - first) * fr.seconds_per_frame},
+          {"aec_floor_dbfs", floor},
+          {"quiet_seconds", quiet.n * fr.seconds_per_frame},
+          {"quiet_change_db", quiet.change()},
+          {"noise_seconds", noise.n * fr.seconds_per_frame},
+          {"noise_aec_dbfs", noise.n ? to_db(noise.aec / noise.n) : kNaN},
+          {"noise_out_dbfs", noise.n ? to_db(noise.out / noise.n) : kNaN},
+          {"noise_change_db", noise.change()},
+          {"noise_p95_change_db", percentile(out_windows, 0.95) - percentile(aec_windows, 0.95)},
+          {"speech_seconds", speech.n * fr.seconds_per_frame},
+          {"speech_change_db", speech.change()},
+          {"far_seconds", far.n * fr.seconds_per_frame},
+          {"far_change_db", far.change()},
+          {"stoi_vs_aec", stoi_vs_aec}};
+}
+
 void write_timeseries(const std::filesystem::path& path, const Clip& clip, const Frames& fr,
                       const Processed& processed) {
   FILE* f = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
@@ -459,6 +531,7 @@ Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
   result.engine_delay_samples = vmec::measure_engine_delay(settings);
   vmec::AecProcessor processor(settings);
   Recorder recorder(processor, result);
+  recorder.record_aec_out = processor.has_ns();
   processor.set_frame_tap(&recorder);
   result.latency_samples = processor.latency_samples();
 
@@ -473,6 +546,8 @@ Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
   const size_t total = (n + shift + kBlock - 1) / kBlock * kBlock;
   std::vector<float> raw(total);
   std::vector<float> mic(kBlock), ref_l(kBlock), ref_r(kBlock), out_r(kBlock);
+  std::vector<double> block_us;
+  block_us.reserve(total / kBlock);
   const auto started = std::chrono::steady_clock::now();
   for (size_t at = 0; at < total; at += kBlock) {
     if (settings.reset_after_pause && std::find(pauses.begin(), pauses.end(), at) != pauses.end())
@@ -487,13 +562,29 @@ Processed process_clip(const Clip& clip, const vmec::AecSettings& base) {
     const float* const mic_planes[] = {mic.data(), mic.data()};
     const float* const ref_planes[] = {ref_l.data(), ref_r.data()};
     float* const out_planes[] = {raw.data() + at, out_r.data()};
+    const auto block_started = std::chrono::steady_clock::now();
     processor.process(mic_planes, ref_planes, out_planes);
+    block_us.push_back(std::chrono::duration<double, std::micro>(
+                           std::chrono::steady_clock::now() - block_started)
+                           .count());
     processor.service();
   }
   const double elapsed =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 
   result.out.assign(raw.begin() + shift, raw.begin() + shift + n);
+  // The tap sees frames before the FIFO: only the engine delay to remove.
+  if (recorder.record_aec_out) {
+    std::vector<float>& a = recorder.aec_out;
+    a.resize(std::max(a.size(), n + result.engine_delay_samples), 0.0f);
+    result.aec_out.assign(a.begin() + result.engine_delay_samples,
+                          a.begin() + result.engine_delay_samples + n);
+  }
+  double sum = 0.0;
+  for (double us : block_us) sum += us;
+  result.block_us_mean = block_us.empty() ? 0.0 : sum / block_us.size();
+  result.block_us_max = block_us.empty() ? 0.0 : *std::max_element(block_us.begin(), block_us.end());
+  result.block_us_p999 = percentile(block_us, 0.999);
   // The linear output comes from inside AEC3, before the synthesis filter bank; it is left as
   // produced, frame-aligned with the input.
   result.linear.resize(n * kLowRate / clip.sample_rate);
@@ -532,10 +623,26 @@ ClipMetrics analyze(const Clip& clip, const Processed& processed, double converg
   } else if (clip.kind == "double-talk") {
     m.sections.emplace_back("talk", talk_metrics(fr));
   }
+  if (!processed.aec_out.empty()) {
+    const size_t frame = clip.sample_rate / 100;
+    const std::vector<double> aec = frame_powers(
+        highpass(processed.aec_out, kAnalysisHighpassHz, clip.sample_rate), frame, fr.count);
+    m.sections.emplace_back("ns", ns_metrics(clip, processed, fr, aec, 0, fr.count));
+    for (const Segment& s : clip.segments)
+      m.sections.emplace_back("ns " + s.name, ns_metrics(clip, processed, fr, aec,
+                                                         fr.frame_at(s.start), fr.frame_at(s.end)));
+  }
   for (size_t i = 0; i < clip.events.size(); ++i)
     m.events.push_back({clip.events[i], event_metrics(fr, clip, i, convergence_seconds)});
   if (!timeseries_csv.empty()) write_timeseries(timeseries_csv, clip, fr, processed);
   return m;
+}
+
+Processed aec_only(const Processed& processed) {
+  Processed p = processed;
+  p.out = std::move(p.aec_out);
+  p.aec_out.clear();
+  return p;
 }
 
 double noise_floor_dbfs(const Clip& clip) {

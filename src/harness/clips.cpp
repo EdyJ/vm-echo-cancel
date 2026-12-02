@@ -123,7 +123,44 @@ bool RecordingSet::load_recording(const Json& entry, Clip& clip, std::string& er
     if (interval.items().size() == 2)
       clip.far_end_only.emplace_back(interval.items()[0].number(), interval.items()[1].number());
   }
-  return sidecar["files"]["out"].is_null() || load_live_output(sidecar, base, clip, error);
+  for (const Json& s : entry["segments"].items())
+    clip.segments.push_back({s["name"].string(), s["start"].number(), s["end"].number()});
+  if (!sidecar["files"]["out"].is_null() && !load_live_output(sidecar, base, clip, error))
+    return false;
+  if (!entry["start"].is_null() || !entry["end"].is_null()) trim(entry, clip);
+  return true;
+}
+
+// Cuts the recording to [start, end) seconds of the mic, block-aligned. The entry's own times are
+// relative to the cut; the sidecar's pauses move with it.
+void RecordingSet::trim(const Json& entry, Clip& clip) const {
+  const size_t first = std::min(block_position(entry["start"].number(0.0), clip.sample_rate),
+                                clip.mic.size());
+  const size_t last = entry["end"].is_null()
+                          ? clip.mic.size()
+                          : std::clamp(block_position(entry["end"].number(), clip.sample_rate),
+                                       first, clip.mic.size());
+  auto cut = [&](std::vector<float>& x) {
+    if (x.empty()) return;
+    x.erase(x.begin() + last, x.end());
+    x.erase(x.begin(), x.begin() + first);
+  };
+  cut(clip.mic);
+  cut(clip.ref[0]);
+  cut(clip.ref[1]);
+  cut(clip.live_out);
+  const double offset = static_cast<double>(first) / clip.sample_rate;
+  const double length = static_cast<double>(last - first) / clip.sample_rate;
+  std::vector<Event> events;
+  for (Event e : clip.events) {
+    if (e.type == "pause") e.time -= offset;
+    if (e.time >= 0.0 && e.time < length) events.push_back(e);
+  }
+  clip.events = std::move(events);
+  for (auto& [a, b] : clip.unprocessed) {
+    a = std::max(0.0, a - offset);
+    b = std::max(0.0, b - offset);
+  }
 }
 
 bool RecordingSet::load_live_output(const Json& sidecar, const std::string& base, Clip& clip,

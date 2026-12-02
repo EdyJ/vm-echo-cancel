@@ -15,6 +15,12 @@ struct Event {
   std::string note;
 };
 
+// A stretch of a clip measured on its own, such as one step of a recording script.
+struct Segment {
+  std::string name;
+  double start, end;  // seconds into the clip's mic
+};
+
 // A mic/reference pair as the live input insert would see it, before the live reference delay.
 struct Clip {
   std::string name;
@@ -30,6 +36,7 @@ struct Clip {
   // Double-talk recordings: the intervals without near-end speech, in seconds.
   std::vector<std::pair<double, double>> far_end_only;
   std::vector<Event> events;
+  std::vector<Segment> segments;
   // vm_aec recordings: the live output aligned with `mic` (the sidecar's output delay removed),
   // and the intervals, in seconds, where it was not AEC3's output (bypass, watchdog,
   // pass-through), which the metrics skip.
@@ -56,6 +63,7 @@ class RecordingSet {
   bool load_recording(const Json& entry, Clip& clip, std::string& error) const;
   bool load_live_output(const Json& sidecar, const std::string& base, Clip& clip,
                         std::string& error) const;
+  void trim(const Json& entry, Clip& clip) const;
   const Json* find(const char* list, const std::string& name) const;
 
   Json manifest_;
