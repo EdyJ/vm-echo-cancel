@@ -83,3 +83,11 @@ target_link_libraries(replay PRIVATE vm_aec_core aec_harness_core)
 target_compile_definitions(replay PRIVATE AEC_HARNESS_EXE="$<TARGET_FILE:aec_harness>")
 add_dependencies(replay aec_harness)
 add_test(NAME replay COMMAND replay)
+
+add_executable(tray_status tray_status_test.cpp)
+target_link_libraries(tray_status PRIVATE vm_aec_core)
+add_test(NAME tray_status COMMAND tray_status)
+
+add_executable(tray_app tray_app_test.cpp)
+target_link_libraries(tray_app PRIVATE vm_aec_core)
+add_test(NAME tray_app COMMAND tray_app)

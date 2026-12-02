@@ -1,8 +1,10 @@
-// vm_aec: live echo cancellation in VoiceMeeter's callback, from the console. Runs live::Runtime
+// vm_aec_console: live echo cancellation in VoiceMeeter's callback, from the console, for
+// diagnostics and recordings; vm_aec is the same from the notification area. Runs live::Runtime
 // with vm_aec.ini and the command-line overrides, passes keys to it and prints its console lines,
 // with the status line kept at the bottom of the console and updated once a second.
 
 #include "config.h"
+#include "instance.h"
 #include "runtime.h"
 #include "session.h"
 
@@ -23,10 +25,11 @@ namespace {
 constexpr DWORD kLoopMs = 50;
 
 const char* const kUsage =
-    "usage: vm_aec [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]\n"
-    "              [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL] [--out DIR]\n"
-    "              [--seconds N] [--console-log FILE] [--strip-channels L,R] [--ref-channels L,R]\n"
-    "              [--priority normal|above|high]\n"
+    "usage: vm_aec_console [--config FILE] [--state FILE] [--stream-delay auto|N] [--strip N]\n"
+    "                      [--reference BUS] [--no-calibrate] [--bypass] [--record LABEL]\n"
+    "                      [--out DIR] [--seconds N] [--console-log FILE]\n"
+    "                      [--strip-channels L,R] [--ref-channels L,R]\n"
+    "                      [--priority normal|above|high]\n"
     "  --config FILE         settings (default %APPDATA%\\vm-echo-cancel\\vm_aec.ini, written with\n"
     "                        the defaults when missing); the options below override them\n"
     "  --state FILE          learned stream delays (default\n"
@@ -183,12 +186,16 @@ const char* priority_name(DWORD priority_class) {
 int main(int argc, char** argv) {
   Options options;
   if (!parse_options(argc, argv, options)) return 2;
+  if (!live::claim_instance()) {
+    std::fprintf(stderr, "vm_aec is already running, in the tray or a console; quit it first\n");
+    return 1;
+  }
 
   std::string error;
   live::RuntimeOptions run;
-  if (options.config_file.empty()) options.config_file = live::roaming_folder() / "vm_aec.ini";
   run.config_file = options.config_file;
-  if (!live::load_config(options.config_file, run.settings, run.config_created, error)) {
+  run.state_file = options.state_file;
+  if (!live::load_settings(run, error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 2;
   }
@@ -202,12 +209,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "--no-calibrate needs a fixed stream delay\n");
     return 2;
   }
-  live::strip_channels(run.settings.strip, run.strip);
-  live::bus_channels(run.settings.reference, run.ref);
+  live::apply_settings(run);
   if (options.strip_channels) run.strip = *options.strip_channels;
   if (options.ref_channels) run.ref = *options.ref_channels;
-  run.state_file =
-      options.state_file.empty() ? live::local_folder() / "state.ini" : options.state_file;
   run.calibrate = options.calibrate;
   run.bypass = options.bypass;
   DWORD console_mode = 0;
