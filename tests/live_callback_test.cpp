@@ -13,7 +13,9 @@
 //   the delayed mic until it is re-armed.
 // - format change: blocks of another size pass through until the worker has built a pipeline for
 //   them, which the callback then swaps in.
-// - real time: no heap allocation inside the callback.
+// - noise suppression (RNNoise): switched off and on again, the output matches AecProcessor
+//   switched at the same blocks; bypass delays the mic by the output delay, suppressor included.
+// - real time: no heap allocation inside the callback, also with noise suppression switched.
 
 #include "aec_processor.h"
 #include "live_aec.h"
@@ -283,11 +285,73 @@ void test_watchdog() {
   expect(delayed, "watchdog output is the delayed mic");
 }
 
+// RNNoise in the pipeline: switched off and on again through LiveAec, the output matches
+// AecProcessor switched at the same blocks; bypass delays the mic by the output delay, which
+// includes the suppressor's 960 samples; nothing allocates.
+void test_noise_suppression() {
+  live::LiveConfig config;
+  config.aec.ns.engine = vmec::NsEngine::kRnnoise;
+  live::LiveAec live(config, 48000, kBlock);
+  probe::Probe probe(false, {0, 1}, {0, 1}, &live);
+  vmec::AecProcessor reference(config.aec);
+  const int output_delay = live.latency_samples() + live.engine_delay_samples();
+  std::printf("with RNNoise: output delay %d samples, noise suppression %d\n", output_delay,
+              live.ns_delay_samples());
+  expect(live.ns_delay_samples() == 960 && reference.has_ns(), "RNNoise's 960 samples");
+
+  const int cycles = 400, off_at = 100, on_at = 200, bypass_at = 300, bypass_to = 320;
+  const Signals s = make_signals(cycles + 2);
+  Insert in(kInChannels), out(kOutChannels);
+  std::vector<float> ref_l(kBlock, 0.0f), ref_r(kBlock, 0.0f), expect_l(kBlock), expect_r(kBlock);
+  VBVMR_T_AUDIOINFO info{48000, kBlock};
+  probe::Probe::callback(&probe, VBVMR_CBCOMMAND_STARTING, &info, 0);
+  const uint64_t allocations_before = g_allocations.load();
+  bool processed_match = true, bypass_match = true;
+  const unsigned csr = _mm_getcsr();
+  for (int cycle = 0; cycle < cycles; ++cycle) {
+    const size_t at = static_cast<size_t>(cycle) * kBlock;
+    const bool ns = cycle < off_at || cycle >= on_at;
+    const bool bypass = cycle >= bypass_at && cycle < bypass_to;
+    live.set_ns_enabled(ns);
+    live.set_bypass(bypass);
+    in.run(probe, VBVMR_CBCOMMAND_BUFFER_IN, cycle, &s.mic[at], &s.mic[at]);
+
+    reference.set_ns_enabled(ns);
+    const float* mic_planes[] = {&s.mic[at], &s.mic[at]};
+    const float* ref_planes[] = {ref_l.data(), ref_r.data()};
+    float* out_planes[] = {expect_l.data(), expect_r.data()};
+    _mm_setcsr(csr | kFlushToZero | kDenormalsAreZero);
+    reference.process(mic_planes, ref_planes, out_planes);
+    _mm_setcsr(csr);
+    reference.service();
+    if (bypass) {
+      for (int i = 0; i < kBlock; ++i) {
+        const long long k = static_cast<long long>(at) + i - output_delay;
+        bypass_match &= in.write[0][i] == (k >= 0 ? s.mic[k] : 0.0f);
+      }
+    } else {
+      processed_match &= equal(in.write[0].data(), expect_l.data(), kBlock);
+    }
+
+    out.run(probe, VBVMR_CBCOMMAND_BUFFER_OUT, cycle, &s.ref_l[at], &s.ref_r[at]);
+    std::copy(&s.ref_l[at], &s.ref_l[at] + kBlock, ref_l.begin());
+    std::copy(&s.ref_r[at], &s.ref_r[at] + kBlock, ref_r.begin());
+    live.service();
+    drain(probe, live);
+  }
+  expect(processed_match, "with noise suppression switched off and on, the output matches "
+                          "AecProcessor switched at the same blocks");
+  expect(bypass_match, "bypass output is the mic delayed by the output delay with RNNoise");
+  expect(g_allocations.load() == allocations_before,
+         "no heap allocation in the callback with RNNoise switched both ways");
+}
+
 }  // namespace
 
 int main() {
   test_processing();
   test_watchdog();
+  test_noise_suppression();
   if (!g_ok) return 1;
   std::printf("PASS\n");
   return 0;

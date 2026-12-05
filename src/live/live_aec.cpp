@@ -59,6 +59,7 @@ struct LiveAec::Pipeline {
   int64_t budget_ticks = 0;
   int applied_delay_ms = -1;
   int applied_blocks = 0;
+  bool applied_ns = true;
   uint64_t position = 0;
 
   // Raw mic delayed by output_delay samples, for bypass and the watchdog.
@@ -75,6 +76,7 @@ struct LiveAec::Pipeline {
 LiveAec::LiveAec(const LiveConfig& config, int sample_rate, int block_samples)
     : config_(config),
       bypass_(config.bypass),
+      ns_enabled_(config.ns),
       aec_config_(pack(config.aec.stream_delay_ms, vmec::configured_filter_blocks(config.aec))),
       tracker_ring_(config.tracker_slots) {
   LARGE_INTEGER f;
@@ -114,6 +116,8 @@ LiveAec::Pipeline* LiveAec::build(int sample_rate, int block_samples, uint32_t i
                         : static_cast<int64_t>(block_samples) * qpc_frequency_ / sample_rate;
   p->applied_delay_ms = settings.stream_delay_ms;
   p->applied_blocks = blocks_of(aec_config);
+  p->applied_ns = ns_enabled_.load(std::memory_order_relaxed);
+  p->aec->set_ns_enabled(p->applied_ns);
   for (int c = 0; c < vmec::AecProcessor::kChannels; ++c) {
     p->delay_line[c].assign(p->output_delay, 0.0f);
     p->ref[c].assign(block_samples, 0.0f);
@@ -218,6 +222,11 @@ probe::HookState LiveAec::on_in(const probe::BlockView& block) {
     p->applied_delay_ms = delay_ms;
     p->aec->set_stream_delay_ms(delay_ms);
   }
+  const bool ns = ns_enabled_.load(std::memory_order_relaxed);
+  if (ns != p->applied_ns) {
+    p->applied_ns = ns;
+    p->aec->set_ns_enabled(ns);
+  }
   const uint64_t rearms = rearm_requests_.load(std::memory_order_relaxed);
   if (rearms != rearm_requests_seen_) {
     rearm_requests_seen_ = rearms;
@@ -301,6 +310,8 @@ bool LiveAec::service() {
   aec_stats_.store(newest_->aec->stats());
   newest_latency_.store(newest_->latency, std::memory_order_relaxed);
   newest_engine_delay_.store(newest_->engine_delay, std::memory_order_relaxed);
+  newest_ns_delay_.store(newest_->aec->has_ns() ? newest_->aec->ns_delay_samples() : -1,
+                         std::memory_order_relaxed);
   return worked;
 }
 

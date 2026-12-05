@@ -13,7 +13,8 @@ constexpr size_t kTooltipChars = 127;
 // "vm_aec: AEC on", "vm_aec: bypass", ...: the tooltip's first line and the menu's header.
 std::string mode_text(const RuntimeStatus& status);
 
-// The mode; while connected, the stream delay with its mode against the echo delay, and ERLE; the
+// The mode; while connected, the stream delay with its mode against the echo delay, and ERLE, with
+// noise suppression (NS) on or off in AEC mode (bypass and the watchdog output the raw mic); the
 // latest replay save. Lines end in '\n' except the last; cut to kTooltipChars.
 std::string tooltip_text(const RuntimeStatus& status);
 

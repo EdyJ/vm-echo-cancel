@@ -50,8 +50,8 @@ const char* const kUsage =
     "  --priority CLASS      process priority class (default normal)\n";
 
 const char* const kKeys =
-    "keys: b bypass on/off, a adopt the suggested echo delay (fixed delay), r reset AEC3,\n"
-    "      m marker, w re-arm the watchdog, s save the replay buffer, q quit\n";
+    "keys: b bypass on/off, n noise suppression on/off, a adopt the suggested echo delay (fixed\n"
+    "      delay), r reset AEC3, m marker, w re-arm the watchdog, s save the replay buffer, q quit\n";
 
 struct Options {
   std::filesystem::path config_file;
@@ -262,6 +262,7 @@ int main(int argc, char** argv) {
     while (_kbhit()) {
       const int key = std::tolower(_getch());
       if (key == 'b') runtime.toggle_bypass();
+      else if (key == 'n') runtime.toggle_ns();
       else if (key == 'a') runtime.adopt_suggestion();
       else if (key == 'r') runtime.reset_aec();
       else if (key == 'm') runtime.add_marker();

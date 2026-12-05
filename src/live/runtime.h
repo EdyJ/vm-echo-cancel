@@ -76,11 +76,15 @@ class Runtime {
   bool recording_failed() const { return writer_ != nullptr && writer_->failed(); }
   const RuntimeStatus& status() const { return status_; }
   bool bypass() const { return live_ != nullptr && live_->bypass(); }
+  // A noise suppressor runs (the settings name an engine, at 48 kHz); ns_enabled(): switched on.
+  bool has_ns() const { return live_ != nullptr && live_->ns_delay_samples() >= 0; }
+  bool ns_enabled() const { return has_ns() && live_->ns_enabled(); }
   bool watchdog_latched() const { return watchdog_.latched(); }
   std::filesystem::path log_folder() const { return log_.path().parent_path(); }
 
   // Main thread.
   void toggle_bypass();
+  void toggle_ns();
   void adopt_suggestion();
   void reset_aec();
   void add_marker();

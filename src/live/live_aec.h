@@ -17,6 +17,7 @@ struct LiveConfig {
   probe::Probe::Channels strip{0, 1};  // input insert channels processed: the mic strip
   probe::Probe::Channels ref{0, 1};    // output insert channels used as the reference: the bus
   bool bypass = false;
+  bool ns = true;  // noise suppression on at start, when aec.ns has an engine
   // Calls of the input insert longer than this, from callback entry to the end of the hook, are
   // over budget; 0: the block's duration.
   double budget_us = 0.0;
@@ -87,6 +88,9 @@ class LiveAec : public probe::BlockHook {
   // Any thread.
   void set_bypass(bool bypass) { bypass_.store(bypass, std::memory_order_relaxed); }
   bool bypass() const { return bypass_.load(std::memory_order_relaxed); }
+  // Noise suppression on or off (AecProcessor::set_ns_enabled()), in every pipeline.
+  void set_ns_enabled(bool enabled) { ns_enabled_.store(enabled, std::memory_order_relaxed); }
+  bool ns_enabled() const { return ns_enabled_.load(std::memory_order_relaxed); }
   // A new filter length swaps in a rebuilt AEC3 engine (AecProcessor::reconfigure()); a new
   // stream delay alone keeps the engine.
   void set_aec_config(int stream_delay_ms, int filter_blocks) {
@@ -106,6 +110,9 @@ class LiveAec : public probe::BlockHook {
   // Of the newest pipeline.
   int latency_samples() const { return newest_latency_.load(std::memory_order_relaxed); }
   int engine_delay_samples() const { return newest_engine_delay_.load(std::memory_order_relaxed); }
+  // The noise suppressor's share of engine_delay_samples(); -1 without one (engine off, or a
+  // sample rate it does not support).
+  int ns_delay_samples() const { return newest_ns_delay_.load(std::memory_order_relaxed); }
   // Mono mic and reference blocks for the delay tracker; the worker drains it.
   vmec::SpscRing<TrackerBlock>& tracker_ring() { return tracker_ring_; }
 
@@ -127,6 +134,7 @@ class LiveAec : public probe::BlockHook {
   int64_t qpc_frequency_ = 0;
 
   std::atomic<bool> bypass_;
+  std::atomic<bool> ns_enabled_;
   std::atomic<uint64_t> aec_config_;  // stream delay ms << 32 | filter blocks
   std::atomic<uint64_t> reset_requests_{0};
   std::atomic<uint64_t> rearm_requests_{0};
@@ -155,6 +163,7 @@ class LiveAec : public probe::BlockHook {
   vmec::Seqlock<vmec::AecStats> aec_stats_;
   std::atomic<int> newest_latency_{0};
   std::atomic<int> newest_engine_delay_{0};
+  std::atomic<int> newest_ns_delay_{-1};
 };
 
 }  // namespace live

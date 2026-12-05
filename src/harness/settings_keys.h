@@ -8,7 +8,8 @@
 namespace harness {
 
 // Applies `key=value` to the settings. Keys are the AecSettings fields (enabled, ref_channels,
-// high_pass, reset_after_pause), `multichannel=default|none`, or an EchoCanceller3Config field path
+// high_pass, reset_after_pause), `multichannel=default|none`, `ns.engine=off|webrtc|rnnoise`,
+// `ns.level=low|moderate|high|very_high`, or an EchoCanceller3Config field path
 // such as `suppressor.normal_tuning.mask_lf.enr_suppress`, which sets it in both the main and the
 // multichannel config.
 bool apply_setting(vmec::AecSettings& settings, const std::string& assignment, std::string& error);

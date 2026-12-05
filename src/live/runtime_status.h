@@ -20,6 +20,7 @@ struct RuntimeStatus {
   std::optional<double> echo_ms;   // the tracker's echo delay as AEC3 sees it
   bool low_delay = false;          // the echo delay is less than 1 ms above the stream delay
   double erle_db = std::nan("");   // AEC3's estimate
+  std::optional<bool> ns;          // noise suppression on or off; none without a suppressor
   Replay replay = Replay::None;
   std::string replay_time;  // local "hh:mm:ss" the latest save finished
 };

@@ -33,7 +33,7 @@ constexpr UINT kPollMs = 50;
 constexpr double kAddRetrySeconds = 1.0;
 constexpr int kModes = 4;
 
-enum Command : UINT { kBypass = 1, kRearm, kSaveReplay, kOpenLogs, kOpenSettings, kAutostart, kQuit };
+enum Command : UINT { kBypass = 1, kNoiseSuppression, kRearm, kSaveReplay, kOpenLogs, kOpenSettings, kAutostart, kQuit };
 
 struct App {
   std::unique_ptr<live::Runtime> runtime;
@@ -188,6 +188,7 @@ void run_command(UINT command) {
   std::string error;
   switch (command) {
     case kBypass: runtime.toggle_bypass(); break;
+    case kNoiseSuppression: runtime.toggle_ns(); break;
     case kRearm: runtime.rearm_watchdog(); break;
     case kSaveReplay: runtime.save_replay(); break;
     case kOpenLogs: open(runtime.log_folder()); break;
@@ -213,6 +214,9 @@ void show_menu() {
   AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(live::mode_text(status)).c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING | (runtime.bypass() ? MF_CHECKED : 0), kBypass, L"Bypass");
+  AppendMenuW(menu,
+              MF_STRING | (runtime.ns_enabled() ? MF_CHECKED : 0) | (runtime.has_ns() ? 0 : MF_GRAYED),
+              kNoiseSuppression, L"Noise suppression");
   if (runtime.watchdog_latched()) AppendMenuW(menu, MF_STRING, kRearm, L"Re-arm watchdog");
   const bool saving = status.replay == live::RuntimeStatus::Replay::Saving;
   AppendMenuW(menu, MF_STRING | (saving ? MF_GRAYED : 0), kSaveReplay, L"Save replay");

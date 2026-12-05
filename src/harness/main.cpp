@@ -84,6 +84,9 @@ std::string metrics_json(const harness::Clip& clip, const harness::Processed& p,
                     ",\n  \"resets\": " + std::to_string(p.resets) +
                     ",\n  \"apm_errors\": " + std::to_string(p.apm_errors) +
                     ",\n  \"processing_realtime_factor\": " + number(p.seconds_per_audio_second, 4) +
+                    ",\n  \"block_us\": {\"mean\": " + number(p.block_us_mean, 1) +
+                    ", \"p99.9\": " + number(p.block_us_p999, 1) +
+                    ", \"max\": " + number(p.block_us_max, 1) + "}" +
                     ",\n  \"sections\": {";
   for (size_t i = 0; i < m.sections.size(); ++i)
     out += std::string(i ? "," : "") + "\n    " + json_string(m.sections[i].first) + ": " +
@@ -125,6 +128,8 @@ bool write_audio(const fs::path& dir, const harness::Clip& clip, const harness::
     return false;
   if (clip.has_ground_truth() &&
       !write_mono(dir / "near.wav", clip.near_end, clip.sample_rate, error))
+    return false;
+  if (!p.aec_out.empty() && !write_mono(dir / "aec.wav", p.aec_out, clip.sample_rate, error))
     return false;
   return true;
 }
@@ -206,7 +211,7 @@ int main(int argc, char** argv) {
     for (const auto& line : changes) s << line << "\n";
   }
 
-  std::string far_rows, near_rows, event_rows, all_json = "[\n";
+  std::string far_rows, near_rows, event_rows, ns_rows, echo_rows, cpu_rows, all_json = "[\n";
   bool first_json = true;
   int failures = 0;
   for (const auto& name : only) {
@@ -225,8 +230,14 @@ int main(int argc, char** argv) {
     fs::create_directories(dir);
     const harness::Processed p = live ? live_processed(clip) : harness::process_clip(clip, settings);
     const double floor = set_floor ? *set_floor : harness::noise_floor_dbfs(clip);
-    const harness::ClipMetrics m =
+    harness::ClipMetrics m =
         harness::analyze(clip, p, set.convergence_seconds(), floor, dir / "timeseries.csv");
+    // With noise suppression, the same metrics on AEC3's output before it, as "aec <section>".
+    if (!p.aec_out.empty()) {
+      const harness::ClipMetrics a =
+          harness::analyze(clip, harness::aec_only(p), set.convergence_seconds(), floor, {});
+      for (const auto& [section, values] : a.sections) m.sections.emplace_back("aec " + section, values);
+    }
     const std::string json = metrics_json(clip, p, m);
     std::ofstream(dir / "metrics.json") << json;
     all_json += (first_json ? "" : ",\n") + json;
@@ -276,6 +287,30 @@ int main(int argc, char** argv) {
     if (clip.kind == "double-talk" && !clip.has_ground_truth())
       near_rows += "| " + name + " (talk segments, out/mic incl. echo) | " +
                    cell(-m.get("talk", "talk_level_change_db")) + " | | | | | |\n";
+    for (const auto& [section, values] : m.sections) {
+      if (section.rfind("ns", 0) != 0) continue;
+      auto v = [&](const char* key) { return m.get(section, key); };
+      ns_rows += "| " + name + (section.size() > 2 ? " / " + section.substr(3) : "") + " | " +
+                 cell(v("seconds"), 0) + " | " + cell(v("quiet_change_db")) + " | " +
+                 cell(v("noise_aec_dbfs")) + " | " + cell(v("noise_out_dbfs")) + " | " +
+                 cell(v("noise_change_db")) + " | " + cell(v("noise_p95_change_db")) + " | " +
+                 cell(v("speech_change_db")) + " | " + cell(v("far_change_db")) + " | " +
+                 cell(v("stoi_vs_aec"), 3) + " |\n";
+    }
+    if (!p.aec_out.empty() && (m.get("far", "seconds") > 0 || clip.has_ground_truth()))
+      echo_rows += "| " + name + " | " + cell(m.get("aec far", "out_above_floor_db")) + " | " +
+                   cell(m.get("far", "out_above_floor_db")) + " | " +
+                   cell(100 * m.get("aec far", "loud_100ms_fraction"), 0) + " | " +
+                   cell(100 * m.get("far", "loud_100ms_fraction"), 0) + " | " +
+                   cell(m.get("aec dt", "near_attenuation_db")) + " | " +
+                   cell(m.get("dt", "near_attenuation_db")) + " | " +
+                   cell(m.get("aec dt", "near_attenuation_p90_db")) + " | " +
+                   cell(m.get("dt", "near_attenuation_p90_db")) + " | " +
+                   cell(m.get("aec dt", "stoi_out"), 3) + " | " + cell(m.get("dt", "stoi_out"), 3) +
+                   " |\n";
+    if (!live)
+      cpu_rows += "| " + name + " | " + cell(p.block_us_mean) + " | " + cell(p.block_us_p999) +
+                " | " + cell(p.block_us_max) + " |\n";
     for (const auto& e : m.events) {
       auto v = [&](const char* key) {
         for (const auto& [k, x] : e.values)
@@ -316,6 +351,27 @@ int main(int argc, char** argv) {
         "dB | loud s |\n"
         "|---|---|---|---|---|---|---|---|\n"
      << event_rows;
+  if (!ns_rows.empty()) {
+    md << "\n## Noise suppression against AEC3's output before it\n\n"
+          "Level changes in dB, above 100 Hz. Quiet: no reference, within 3 dB of the 10th "
+          "percentile of AEC3's output. Noise: no reference and no annotated near end (p95: of its "
+          "100 ms levels). Speech: annotated near end, 10 dB above that percentile. Far: far-end "
+          "only, as above.\n\n"
+          "| clip / segment | s | quiet | noise dBFS before | after | noise | noise p95 | speech | "
+          "far | STOI vs AEC |\n"
+          "|---|---|---|---|---|---|---|---|---|---|\n"
+       << ns_rows;
+    md << "\n## Echo with and without noise suppression\n\n"
+          "| clip | above floor dB, AEC | NS | loud %, AEC | NS | near attenuation dB, AEC | NS | "
+          "p90, AEC | NS | STOI, AEC | NS |\n"
+          "|---|---|---|---|---|---|---|---|---|---|---|\n"
+       << echo_rows;
+  }
+  if (!cpu_rows.empty())
+    md << "\n## Processing time per 192-sample block (budget 4000 µs)\n\n"
+          "| clip | mean µs | p99.9 | max |\n"
+          "|---|---|---|---|\n"
+       << cpu_rows;
   std::printf("wrote %s\n", (out_dir / "summary.md").string().c_str());
   return failures ? 1 : 0;
 }

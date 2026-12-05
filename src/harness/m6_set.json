@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "convergence_seconds": 5.0,
+  "recordings": [
+    {"name": "nearend", "base": "20261127-181704_nearend", "kind": "near-end"},
+    {"name": "m6", "base": "m6/20261202-114057_m6", "kind": "double-talk",
+     "far_end_only": [[0.0, 63.0], [126.0, 166.0], [213.5, 328.0]],
+     "segments": [
+       {"name": "silence", "start": 30.0, "end": 62.0},
+       {"name": "speech", "start": 63.0, "end": 126.0},
+       {"name": "typing", "start": 128.0, "end": 164.0},
+       {"name": "talk-typing", "start": 166.0, "end": 213.5},
+       {"name": "knocks", "start": 216.0, "end": 254.0},
+       {"name": "music", "start": 260.0, "end": 326.0},
+       {"name": "music-talk", "start": 328.0, "end": 385.0}
+     ]},
+    {"name": "m6-vent", "base": "m6/20261202-114057_m6", "kind": "far-end", "start": 30.0, "end": 62.0},
+    {"name": "m6-typing", "base": "m6/20261202-114057_m6", "kind": "far-end", "start": 128.0, "end": 164.0},
+    {"name": "m6-knocks", "base": "m6/20261202-114057_m6", "kind": "far-end", "start": 216.0, "end": 254.0}
+  ],
+  "synthetic": [
+    {"name": "syn-vent-speech", "type": "mix", "far": "m6-vent", "near": "nearend", "near_start": 4.0},
+    {"name": "syn-typing-speech", "type": "mix", "far": "m6-typing", "near": "nearend", "near_start": 4.0},
+    {"name": "syn-knocks-speech", "type": "mix", "far": "m6-knocks", "near": "nearend", "near_start": 4.0}
+  ]
+}

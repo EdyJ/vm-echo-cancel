@@ -1,4 +1,5 @@
-// The tray's tooltip and notifications: the tooltip's lines per mode, the longest reachable tooltip
+// The tray's tooltip and notifications: the tooltip's lines per mode, noise suppression on or off in
+// AEC mode only, the longest reachable tooltip
 // whole within the 127 characters, longer text cut; a notification once per watchdog latch and once
 // per loss of callbacks for 30 s, none before the first callbacks.
 
@@ -38,6 +39,10 @@ void test_tooltip() {
   RuntimeStatus s = running(Mode::Aec);
   expect(live::tooltip_text(s) == "vm_aec: AEC on\ndelay 36 ms (auto), echo 47.2 ms\nERLE 8.1 dB",
          "AEC on: mode, delays, ERLE");
+  s.ns = true;
+  expect(ends_with(live::tooltip_text(s), "\nERLE 8.1 dB, NS on"), "noise suppression on");
+  s.ns = false;
+  expect(ends_with(live::tooltip_text(s), "\nERLE 8.1 dB, NS off"), "noise suppression off");
   s.replay = RuntimeStatus::Replay::Saved;
   s.replay_time = "14:03:12";
   expect(ends_with(live::tooltip_text(s), "\nreplay saved 14:03:12"), "replay saved, with its time");
@@ -60,11 +65,13 @@ void test_tooltip() {
   worst.echo_ms = 200.0;
   worst.low_delay = true;
   worst.erle_db = -12.3;
+  worst.ns = false;  // not shown outside AEC mode
   worst.replay = RuntimeStatus::Replay::Failed;
   worst.replay_time = "23:59:59";
   const std::string text = live::tooltip_text(worst);
   expect(text.size() <= live::kTooltipChars && ends_with(text, "\nreplay failed 23:59:59") &&
-             text.find("echo 200.0 ms too near") != std::string::npos,
+             text.find("echo 200.0 ms too near") != std::string::npos &&
+             text.find("NS") == std::string::npos,
          "the longest reachable tooltip is whole (" + std::to_string(text.size()) + " chars)");
 
   worst.delay_mode = std::string(200, 'x');

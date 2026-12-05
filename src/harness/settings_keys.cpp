@@ -213,6 +213,16 @@ bool apply_setting(vmec::AecSettings& settings, const std::string& assignment, s
     }
     return true;
   }
+  if (key == "ns.engine") {
+    if (vmec::parse_ns_engine(value, settings.ns.engine)) return true;
+    error = "ns.engine must be off, webrtc or rnnoise";
+    return false;
+  }
+  if (key == "ns.level") {
+    if (vmec::parse_ns_level(value, settings.ns.level)) return true;
+    error = "ns.level must be low, moderate, high or very_high";
+    return false;
+  }
 
   bool found = false;
   if (!set_field(settings_fields(settings), key, value, found, error)) return false;
@@ -249,6 +259,8 @@ std::vector<std::string> describe_keys(const vmec::AecSettings& settings) {
   std::vector<std::string> lines;
   for (const Field& f : settings_fields(copy)) lines.push_back(std::string(f.key) + "=" + format(f.ptr));
   lines.push_back(std::string("multichannel=") + (copy.aec3_multichannel ? "default" : "none"));
+  lines.push_back(std::string("ns.engine=") + vmec::ns_engine_name(copy.ns.engine));
+  lines.push_back(std::string("ns.level=") + vmec::ns_level_name(copy.ns.level));
   for (const Field& f : aec3_fields(copy.aec3)) lines.push_back(std::string(f.key) + "=" + format(f.ptr));
   return lines;
 }
@@ -262,6 +274,10 @@ std::vector<std::string> describe_changes(const vmec::AecSettings& settings) {
     if (format(now[i].ptr) != format(was[i].ptr))
       lines.push_back(std::string(now[i].key) + "=" + format(now[i].ptr));
   if (!copy.aec3_multichannel) lines.push_back("multichannel=none");
+  if (copy.ns.engine != base.ns.engine)
+    lines.push_back(std::string("ns.engine=") + vmec::ns_engine_name(copy.ns.engine));
+  if (copy.ns.level != base.ns.level)
+    lines.push_back(std::string("ns.level=") + vmec::ns_level_name(copy.ns.level));
 
   const std::vector<Field> a = aec3_fields(copy.aec3), a0 = aec3_fields(base.aec3);
   for (size_t i = 0; i < a.size(); ++i)

@@ -10,6 +10,10 @@ add_executable(aec_processor aec_processor_test.cpp)
 target_link_libraries(aec_processor PRIVATE vmec_aec)
 add_test(NAME aec_processor COMMAND aec_processor)
 
+add_executable(noise_suppressor noise_suppressor_test.cpp)
+target_link_libraries(noise_suppressor PRIVATE vmec_aec)
+add_test(NAME noise_suppressor COMMAND noise_suppressor)
+
 add_executable(spsc_ring spsc_ring_test.cpp)
 target_link_libraries(spsc_ring PRIVATE vmec_common)
 add_test(NAME spsc_ring COMMAND spsc_ring)

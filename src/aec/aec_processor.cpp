@@ -92,7 +92,12 @@ AecSettings recommended_aec_settings() {
 }
 
 int measure_engine_delay(const AecSettings& settings) {
-  AecProcessor processor(settings);
+  // The suppressor would remove the noise; its delay is known.
+  AecSettings without_ns = settings;
+  without_ns.ns = NsSettings();
+  const std::unique_ptr<NoiseSuppressor> ns = NoiseSuppressor::create(settings.ns, settings.sample_rate);
+  const int ns_delay = ns ? ns->delay_samples() : 0;
+  AecProcessor processor(without_ns);
   const size_t block = static_cast<size_t>(settings.block_samples);
   const size_t n = static_cast<size_t>(settings.sample_rate) * 2 / block * block;
   const size_t max_lag = 2 * processor.frame_samples();
@@ -124,7 +129,7 @@ int measure_engine_delay(const AecSettings& settings) {
       best = static_cast<int>(lag);
     }
   }
-  return best;
+  return best + ns_delay;
 }
 
 AecProcessor::AecProcessor(const AecSettings& settings)
@@ -132,7 +137,8 @@ AecProcessor::AecProcessor(const AecSettings& settings)
       frame_samples_(settings.sample_rate / 100),
       latency_samples_(frame_samples_ - std::gcd(frame_samples_, settings.block_samples)),
       stream_delay_ms_(settings.stream_delay_ms),
-      filter_blocks_(configured_filter_blocks(settings)) {
+      filter_blocks_(configured_filter_blocks(settings)),
+      ns_(NoiseSuppressor::create(settings.ns, settings.sample_rate)) {
   active_ = make_engine(settings_, filter_blocks_);
   active_->stream_delay_ms = settings.stream_delay_ms;
   standby_.store(make_engine(settings_, filter_blocks_), std::memory_order_release);
@@ -141,6 +147,10 @@ AecProcessor::AecProcessor(const AecSettings& settings)
   in_mic_.assign(frame_samples_, 0.0f);
   for (auto& channel : in_ref_) channel.assign(frame_samples_, 0.0f);
   frame_out_.assign(frame_samples_, 0.0f);
+  if (ns_) {
+    ns_dry_line_.assign(ns_->delay_samples() + frame_samples_, 0.0f);
+    ns_dry_.assign(frame_samples_, 0.0f);
+  }
 
   // Peak occupancy: the latency plus the frames completed within one block.
   const int frames_per_block = settings.block_samples / frame_samples_ + 1;
@@ -192,11 +202,23 @@ void AecProcessor::process_frame() {
     std::copy(in_mic_.begin(), in_mic_.end(), frame_out_.begin());
   }
 
+  if (ns_) {
+    // The newest frame goes in at the end; the oldest leaves from the front.
+    const size_t frame = static_cast<size_t>(frame_samples_);
+    std::copy(frame_out_.begin(), frame_out_.end(), ns_dry_line_.end() - frame);
+    std::copy(ns_dry_line_.begin(), ns_dry_line_.begin() + frame, ns_dry_.begin());
+    std::copy(ns_dry_line_.begin() + frame, ns_dry_line_.end(), ns_dry_line_.begin());
+    ns_->process(frame_out_.data());
+    if (!ns_enabled_.load(std::memory_order_relaxed))
+      std::copy(ns_dry_.begin(), ns_dry_.end(), frame_out_.begin());
+  }
+
   ++current_.frames;
   if (settings_.enabled) update_stats();
   if (current_.frames % settings_.stats_interval_frames == 0) stats_.store(current_);
 
   if (tap_) tap_->on_frame({current_.frames - 1, in_mic_.data(), frame_out_.data(),
+                            ns_ ? ns_dry_.data() : frame_out_.data(),
                             linear ? linear_.data() : nullptr});
 
   const size_t size = out_ring_.size();
