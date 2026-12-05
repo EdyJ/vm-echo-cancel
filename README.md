@@ -20,7 +20,7 @@ From the repository root, in cmd or PowerShell:
 .\build.cmd
 ```
 
-This creates `.venv`, installs the pinned tools, then runs `cmake --workflow --preset smoke`: configure (`build/`), build Release, run the tests.
+This creates `.venv`, installs the pinned tools, then runs `cmake --workflow --preset smoke`: configure (`build/`), build Release, run the tests. `.\build.cmd package` runs the `package` workflow instead, which also makes the release zip (see [Release package](#release-package)).
 
 The tests:
 
@@ -37,14 +37,14 @@ The tests:
 - `delay_tracker`: the echo delay tracker on a synthetic echo with a known delay and jump, and on M2's `music-long` take when `captures/` holds it.
 - `auto_delay`: the auto stream delay on synthetic echo delays: unchanged on the reference machine's band, down and up steps with the filter length keeping the window's far end, the first run with the echo at 120 ms (also split over several runs), and with the tracker on a synthetic echo.
 - `auto_delay_replay`: the auto stream delay replayed with the tracker over M3's hour and M4's call: unchanged at 44 ms / 21 blocks with no margin warning, and settling at 44 ms / 21 blocks from an empty state on the call. About 45 s; skipped when `captures/` does not hold the recordings.
-- `config`: `vm_aec.ini` and `state.ini`: defaults, overrides and errors, Banana's channel layout, and the learned state per device pair.
+- `config`: `vm_aec.ini` and `state.ini`: defaults, overrides and errors, Banana's and Potato's channel layouts, the refusal of basic VoiceMeeter, unknown types and a strip or bus the type lacks, and the learned state per device pair.
 - `resync_detector`: VoiceMeeter's mic resyncs, runs of 2–5 exact-zero blocks between blocks of signal, against single zero blocks, mutes, gated sources and zeros in one channel.
 - `worker`: `vm_aec`'s worker behind the callback path: a resync found at its position, and the seconds with an active reference counted.
-- `connection`: staying connected to a fake VoiceMeeter Remote API: started before VoiceMeeter, closed and reopened, running without callbacks (registering again, backing off), inserts held by another client, a failing login.
+- `connection`: staying connected to a fake VoiceMeeter Remote API: started before VoiceMeeter, closed and reopened, running without callbacks (registering again, backing off), inserts held by another client, a failing login, registration refused before registering.
 - `watchdog_policy`: the watchdog re-armed 60 s after a trip, latched by the third trip within an hour until re-armed by hand.
 - `event_log`: the event log's line format, size cap and rotation.
 - `replay`: the replay buffer behind `vm_aec`'s callback path on synthetic Banana buffers: no allocation in the callback, a 10 s save with a resync, a bypass stretch and a reordered cycle in it, loaded sample for sample through the harness's recording set, and `aec_harness --live` run on it; a buffer lapped while reading is reported incomplete.
-- `tray_status`: the tray's tooltip per mode, noise suppression on or off in AEC mode, the longest one within Windows' 127 characters, and its notifications: once per watchdog latch and once per 30 s without callbacks, none before the first callbacks.
+- `tray_status`: the tray's tooltip per mode, noise suppression on or off in AEC mode, the longest one within Windows' 127 characters, and its notifications: once per watchdog latch and once per 30 s without callbacks, none before the first callbacks; a refused registration's reason in the tooltip, notified once per reason.
 - `tray_app`: the tray icon per mode at 16–32 pixels, and the autostart value: written quoted, recognised in any case, with or without quotes and arguments, and not for another executable.
 - `vmremote_load`: finds `VoicemeeterRemote64.dll` through VoiceMeeter's uninstall registry key and resolves its required entry points without logging in. It is skipped when VoiceMeeter is not installed.
 
@@ -78,7 +78,7 @@ Stop it with Ctrl+C or by closing its window; both unregister the callback and f
 
 It comes in two front ends that run the same thing. Only one of them runs at a time per session: a second launch of either refuses to start, and a second `vm_aec` opens the running tray's menu instead.
 
-- `build\src\live\Release\vm_aec.exe`, for daily use, runs from the notification area with the settings file and no options. The icon shows the mode: a green disc for AEC, a grey disc with a bar for bypass, a red triangle for the watchdog, a grey ring while VoiceMeeter sends no callbacks. The tooltip shows the mode, the stream delay against the echo delay, ERLE, noise suppression on or off (in AEC mode) and the latest replay save. The menu (right or left click) toggles bypass and noise suppression, re-arms a latched watchdog, saves the replay buffer, opens the log folder and the settings file (read at the next start), turns starting at login on and off, and quits. Notifications come only when echo cancellation is off without being asked to: the watchdog latched, or no callbacks for 30 s after they had arrived. Start at login is the value `vm-echo-cancel` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, holding the path of the `vm_aec.exe` that set it; quit it before rebuilding, since it holds the executable.
+- `build\src\live\Release\vm_aec.exe`, for daily use, runs from the notification area with the settings file and no options. The icon shows the mode: a green disc for AEC, a grey disc with a bar for bypass, a red triangle for the watchdog, a grey ring while VoiceMeeter sends no callbacks. The tooltip shows the mode, the stream delay against the echo delay, ERLE, noise suppression on or off (in AEC mode) and the latest replay save. The menu (right or left click) toggles bypass and noise suppression, re-arms a latched watchdog, saves the replay buffer, opens the log folder and the settings file (read at the next start), turns starting at login on and off, and quits. Notifications come only when echo cancellation is off without being asked to: registration refused, the watchdog latched, or no callbacks for 30 s after they had arrived. Start at login is the value `vm-echo-cancel` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, holding the path of the `vm_aec.exe` that set it; quit it before rebuilding, since it holds the executable.
 - `vm_aec_console` runs from the console, for diagnostics and recordings:
 
 ```
@@ -89,9 +89,10 @@ build\src\live\Release\vm_aec_console.exe [--config FILE] [--state FILE] [--stre
                                           [--priority normal|above|high]
 ```
 
-- Settings come from `%APPDATA%\vm-echo-cancel\vm_aec.ini` (or `--config`), written with commented defaults when missing: `[routing] strip` (hardware input 1–3), `[routing] reference` (A1, A2, A3, B1 or B2), `[aec] stream_delay` (`auto` or a fixed value in ms), `[ns] engine` (`rnnoise`, `webrtc` or `off`) and `level` (WebRTC's: `low`, `moderate`, `high` or `very_high`), `[replay] seconds`, `folder` and `[log] folder`, `max_size_kb`, `files`. `--strip`, `--reference` and `--stream-delay` override them; `--strip-channels` and `--ref-channels` override the insert channels, which otherwise follow VoiceMeeter Banana's layout.
+- Settings come from `%APPDATA%\vm-echo-cancel\vm_aec.ini` (or `--config`), written when missing with the commented defaults of `src/live/vm_aec.default.ini`, which is built into the executables: `[routing] strip` (hardware input 1–3 on Banana, 1–5 on Potato), `[routing] reference` (A1–A3, B1 or B2 on Banana; A1–A5 or B1–B3 on Potato), `[aec] stream_delay` (`auto` or a fixed value in ms), `[ns] engine` (`rnnoise`, `webrtc` or `off`) and `level` (WebRTC's: `low`, `moderate`, `high` or `very_high`), `[replay] seconds`, `folder` and `[log] folder`, `max_size_kb`, `files`. `--strip`, `--reference` and `--stream-delay` override them; `--strip-channels` and `--ref-channels` override the insert channels.
+- The insert channels follow the layout of the VoiceMeeter type that `VBVMR_GetVoicemeeterType` reports before each registration: hardware strip n at 2(n−1) in the input insert; buses A1, A2, … then B1, B2, …, 8 channels each, in the output insert. Banana's (A1 at 0, B1 at 24, B2 at 32) is verified; Potato's (VoiceMeeter 8 in the SDK header: A1 at 0, B1 at 40) comes from the SDK header, and the log says so. Basic VoiceMeeter, unknown types, and a strip or bus the type lacks (unless its channels are given) are refused: no registration, one error in the event log, the reason in the tray's tooltip and one notification. It checks again every 10 s and registers once VoiceMeeter runs a type it supports.
 - It runs unattended. VoiceMeeter may start after `vm_aec`: it waits and registers once VoiceMeeter answers. Closing and reopening VoiceMeeter or restarting its engine keeps the registration, since the callbacks resume by themselves. If VoiceMeeter runs without callbacks for 30 s, it logs in and registers again (then after 60 s, 120 s and so on up to 10 min while that does not help). Inserts held by another client are retried every 10 s.
-- Events go to the event log, `%LOCALAPPDATA%\vm-echo-cancel\logs\vm_aec.log` by default, and to the console: start and stop with the settings, connection changes, pauses, mic resyncs, delay changes and margin warnings, watchdog trips and re-arms, reference anomalies, drops, keys pressed, errors, and once an hour a summary line (time per mode, IN call times, the median ERLE while the reference was active, the echo delay range, the stream delay, and counters since the previous summary). At 1 MB it moves to `vm_aec.1.log`, keeping 5 files. The status line stays on the console; `--console-log` also writes the other console lines to a file.
+- Events go to the event log, `%LOCALAPPDATA%\vm-echo-cancel\logs\vm_aec.log` by default, and to the console: start (with the version) and stop with the settings, the channel map, connection changes, pauses, mic resyncs, delay changes and margin warnings, watchdog trips and re-arms, reference anomalies, drops, keys pressed, errors, and once an hour a summary line (time per mode, IN call times, the median ERLE while the reference was active, the echo delay range, the stream delay, and counters since the previous summary). At 1 MB it moves to `vm_aec.1.log`, keeping 5 files. The status line stays on the console; `--console-log` also writes the other console lines to a file.
 - The stream delay is the echo delay reported to AEC3, which applies it in whole 4 ms blocks, rounding down. The adaptive filter covers a window from it: 21 blocks (84 ms) by default, so 44–128 ms on the reference machine.
 - The echo delay is measured continuously on a worker thread (GCC-PHAT on 1 s windows, 10–200 ms). After 10 usable windows the log reports the calibrated value and a suggested stream delay: the largest multiple of 4 ms at least one 4 ms block below the lowest delay seen so far. The tracker's jumps are shown on the console with their time and size; the mic resyncs behind them (VoiceMeeter inserting 2–5 blocks of zeros into the mic) go to the event log as they happen. While the measured echo delay is less than 1 ms above the stream delay, the status line and the log warn: echo arriving before the stream delay is outside AEC3's filter.
 - `auto` (the default) learns the stream delay per pair of mic and speaker devices, as VoiceMeeter names the strip's and the bus's devices, and keeps it in `%LOCALAPPDATA%\vm-echo-cancel\state.ini` (or `--state`, UTF-8). A strip or bus without a device runs at 44 ms / 21 blocks and learns nothing:
@@ -130,8 +131,30 @@ build\src\harness\Release\aec_harness.exe [--captures DIR] [--manifest FILE] [--
 - Metrics are measured above 100 Hz. Far-end only: echo reduction overall and in 1 s windows, for the linear filter alone and the final output in 0–8 kHz, the residual relative to the mic noise floor, and the share of 100 ms windows more than 6 dB above it. Synthetic double-talk: near-end attenuation where the near end dominates the echo by 6 dB, log-spectral distance and STOI against the clean near end. Events: echo reduction before and after, re-convergence time and leaked echo. Processing time per `process()` call.
 - With noise suppression, every metric is also taken on AEC3's output before it (`aec <section>` in `metrics.json`), and the output is compared with it per clip and segment: the level change in steady pauses, in noise without near end (also its loudest 100 ms windows), in near-end speech and in far-end-only frames, and STOI against AEC3's output.
 
+## Release package
+
+`.\build.cmd package`, or `.venv\Scripts\cpack.exe --preset release` after a build, writes `build\package\vm-echo-cancel-<version>-win64.zip` (`cmake/package.cmake`). It holds, in a folder of the same name:
+
+- `vm_aec.exe` and `vm_aec_console.exe`;
+- `vcruntime140.dll`, `vcruntime140_1.dll` and `msvcp140.dll` from the compiler's VC++ redistributable, so that no VC++ Redistributable needs installing;
+- `vm_aec.default.ini`, `README.txt` (the user guide, `package/README.txt`) and `THIRD-PARTY-NOTICES.txt`, assembled from the dependencies' license files.
+
+Packaging fails if an executable or a shipped DLL imports a DLL that is neither shipped nor part of Windows (`dumpbin /dependents`; `cmake/package_install.cmake`). `VoicemeeterRemote64.dll` is not imported: `vm_aec` loads it at run time from VoiceMeeter's installation folder.
+
+The version comes from the environment variable `VMEC_VERSION`, else `git describe` of the nearest `v*` tag, else `0.0.0-dev`, taken at configure time. It names the zip and goes into the executables' version resource and the event log's start line.
+
+## CI and releases
+
+`.github/workflows/ci.yml` runs on `windows-2022` (VS 2022 and the Windows SDK 10.0.26100; `windows-latest` has only VS 2026):
+
+- Pull requests to main, except those touching only Markdown or `docs/`: `build.cmd`. Tests that need VoiceMeeter or `captures/` skip.
+- Tags `v*`: the same, then the release zip, attached to a GitHub Release with notes generated from the merged pull requests. A tag with a hyphen (`v1.0.0-rc1`) makes a prerelease.
+- Pushes to main: only refresh the webrtc-audio-processing cache (`build/apm/out` and `build/apm/src`), since caches are shared across refs only from the default branch.
+
+To release, push a tag on main: `git tag v1.0.0` and `git push origin v1.0.0`.
+
 ## Dependencies
 
-- [webrtc-audio-processing](https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing) 2.1: fetched as a SHA256-pinned release tarball and built with Meson as a static `/MD` release library; see `cmake/webrtc_apm.cmake` and `cmake/patches/`.
-- [RNNoise](https://github.com/xiph/rnnoise) 0.2 (BSD-3-Clause): fetched as a SHA256-pinned release tarball, which includes the default model, and built by CMake with its SSE2 code; see `cmake/rnnoise.cmake`. Its license is in `third_party/rnnoise/LICENSE`; binary distributions must include it.
+- [webrtc-audio-processing](https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing) 2.1: fetched as a SHA256-pinned release tarball and built with Meson as a static `/MD` release library; see `cmake/webrtc_apm.cmake` and `cmake/patches/`. A build directory whose `apm/out` was installed from the same inputs (tarball, patch, tools, toolset, SDK and path, in `apm/out/build-key.txt`) uses it without running the external build again.
+- [RNNoise](https://github.com/xiph/rnnoise) 0.2 (BSD-3-Clause): fetched as a SHA256-pinned release tarball, which includes the default model, and built by CMake with its SSE2 code; see `cmake/rnnoise.cmake`. Its license is in `third_party/rnnoise/LICENSE`; the release package's notices include it.
 - [Voicemeeter-SDK](https://github.com/vburel2018/Voicemeeter-SDK): `VoicemeeterRemote.h`, vendored in `third_party/voicemeeter/`.

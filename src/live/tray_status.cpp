@@ -20,14 +20,17 @@ std::string mode_text(const RuntimeStatus& status) {
     case RuntimeStatus::Mode::Bypass: return "vm_aec: bypass";
     case RuntimeStatus::Mode::Watchdog:
       return status.watchdog_latched ? "vm_aec: watchdog latched" : "vm_aec: watchdog, re-arming";
-    case RuntimeStatus::Mode::NoCallbacks: return "vm_aec: not connected to VoiceMeeter";
+    case RuntimeStatus::Mode::NoCallbacks:
+      return status.refused.empty() ? "vm_aec: not connected to VoiceMeeter" : "vm_aec: not started";
   }
   return "vm_aec";
 }
 
 std::string tooltip_text(const RuntimeStatus& status) {
   std::string text = mode_text(status);
-  if (status.mode != RuntimeStatus::Mode::NoCallbacks) {
+  if (status.mode == RuntimeStatus::Mode::NoCallbacks && !status.refused.empty()) {
+    text += "\n" + status.refused;
+  } else if (status.mode != RuntimeStatus::Mode::NoCallbacks) {
     text += "\ndelay " + std::to_string(status.stream_delay_ms) + " ms (" + status.delay_mode +
             "), echo " + (status.echo_ms ? one_decimal(*status.echo_ms) : "--") + " ms";
     if (status.low_delay) text += " too near";
@@ -46,6 +49,10 @@ std::string tooltip_text(const RuntimeStatus& status) {
 }
 
 TrayAlerts::Alert TrayAlerts::update(double now, const RuntimeStatus& status) {
+  if (status.refused != refused_reported_) {
+    refused_reported_ = status.refused;
+    if (!status.refused.empty()) return Alert::Refused;
+  }
   if (status.mode != RuntimeStatus::Mode::NoCallbacks) {
     connected_ = true;
     quiet_ = loss_reported_ = false;
@@ -70,9 +77,12 @@ std::string alert_title(TrayAlerts::Alert alert) {
   return alert == TrayAlerts::Alert::None ? "" : "Echo cancellation is off";
 }
 
-std::string alert_text(TrayAlerts::Alert alert) {
+std::string alert_text(TrayAlerts::Alert alert, const RuntimeStatus& status) {
   switch (alert) {
     case TrayAlerts::Alert::None: return "";
+    case TrayAlerts::Alert::Refused:
+      return status.refused + ". vm_aec does not register with VoiceMeeter; the event log has the "
+                              "details.";
     case TrayAlerts::Alert::WatchdogLatched:
       return "The watchdog latched after 3 trips within an hour: the mic goes out unprocessed. "
              "Re-arm it from the tray menu.";

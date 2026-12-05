@@ -1,3 +1,5 @@
 *.cmd text eol=crlf
+package/*.txt text eol=crlf
+src/live/vm_aec.default.ini text eol=crlf
 *.patch -text
 third_party/** -text

@@ -23,6 +23,9 @@
       "execution": { "noTestsAction": "error" }
     }
   ],
+  "packagePresets": [
+    { "name": "release", "configurePreset": "vs2022", "generators": ["ZIP"], "configurations": ["Release"] }
+  ],
   "workflowPresets": [
     {
       "name": "smoke",
@@ -30,6 +33,15 @@
         { "type": "configure", "name": "vs2022" },
         { "type": "build", "name": "release" },
         { "type": "test", "name": "release" }
+      ]
+    },
+    {
+      "name": "package",
+      "steps": [
+        { "type": "configure", "name": "vs2022" },
+        { "type": "build", "name": "release" },
+        { "type": "test", "name": "release" },
+        { "type": "package", "name": "release" }
       ]
     }
   ]

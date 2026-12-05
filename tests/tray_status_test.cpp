@@ -1,7 +1,8 @@
 // The tray's tooltip and notifications: the tooltip's lines per mode, noise suppression on or off in
 // AEC mode only, the longest reachable tooltip
 // whole within the 127 characters, longer text cut; a notification once per watchdog latch and once
-// per loss of callbacks for 30 s, none before the first callbacks.
+// per loss of callbacks for 30 s, none before the first callbacks; a refused registration's reason
+// in the tooltip and one notification per reason.
 
 #include "tray_status.h"
 
@@ -107,8 +108,29 @@ void test_alerts() {
   expect(a.update(634.0, latched_quiet) == Alert::ConnectionLost,
          "a loss while latched still alerts");
 
-  expect(live::alert_text(Alert::ConnectionLost).find("30 s") != std::string::npos,
+  expect(live::alert_text(Alert::ConnectionLost, quiet).find("30 s") != std::string::npos,
          "the loss text names 30 s");
+}
+
+void test_refused() {
+  RuntimeStatus refused;
+  refused.refused = "VoiceMeeter type 12 is not supported; vm_aec needs Banana or Potato";
+  const std::string text = live::tooltip_text(refused);
+  expect(text == "vm_aec: not started\n" + refused.refused && text.size() <= live::kTooltipChars,
+         "refused: the reason in the tooltip, whole");
+
+  TrayAlerts a;
+  expect(a.update(0.0, refused) == Alert::Refused, "refused: one notification");
+  expect(a.update(1.0, refused) == Alert::None && a.update(100.0, refused) == Alert::None,
+         "refused once per reason");
+  expect(live::alert_text(Alert::Refused, refused).find(refused.refused) == 0,
+         "the notification gives the reason");
+  RuntimeStatus other = refused;
+  other.refused = "strip 4 does not exist in Voicemeeter Banana";
+  expect(a.update(101.0, other) == Alert::Refused, "another reason alerts again");
+  expect(a.update(102.0, running(Mode::Aec)) == Alert::None &&
+             a.update(103.0, refused) == Alert::Refused,
+         "refused again after running");
 }
 
 }  // namespace
@@ -116,6 +138,7 @@ void test_alerts() {
 int main() {
   test_tooltip();
   test_alerts();
+  test_refused();
   if (!g_ok) return 1;
   std::printf("PASS\n");
   return 0;

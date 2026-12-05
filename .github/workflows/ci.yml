@@ -1,0 +1,139 @@
+# Build and test on pull requests to main; on a v* tag, also package the release zip and publish it
+# as a GitHub Release. A push to main only refreshes the webrtc-audio-processing cache: caches are
+# shared across refs only from the default branch.
+#
+# windows-2022 has VS 2022 and the Windows SDK 10.0.26100 that CMakePresets.json selects;
+# windows-latest has only VS 2026.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  APM_CACHE_PATHS: |
+    build/apm/out
+    build/apm/src
+
+jobs:
+  apm-cache:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        name: APM cache key
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -version "[17.0,18.0)" -property installationPath
+          $toolset = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt").Trim()
+          "key=apm-$toolset-${{ hashFiles('cmake/webrtc_apm.cmake', 'cmake/patches/**', 'cmake/msvc_env.cmd', 'requirements.txt') }}" >> $env:GITHUB_OUTPUT
+      - id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.APM_CACHE_PATHS }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        name: Build webrtc-audio-processing
+        shell: cmd
+        run: |
+          python -m venv .venv || exit /b 1
+          .venv\Scripts\python.exe -m pip install --disable-pip-version-check --quiet -r requirements.txt || exit /b 1
+          .venv\Scripts\cmake.exe --preset vs2022 || exit /b 1
+          .venv\Scripts\cmake.exe --build --preset release --target webrtc_apm_build
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.APM_CACHE_PATHS }}
+          key: ${{ steps.key.outputs.key }}
+
+  build:
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - id: key
+        name: APM cache key
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -version "[17.0,18.0)" -property installationPath
+          $toolset = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt").Trim()
+          "key=apm-$toolset-${{ hashFiles('cmake/webrtc_apm.cmake', 'cmake/patches/**', 'cmake/msvc_env.cmd', 'requirements.txt') }}" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.APM_CACHE_PATHS }}
+          key: ${{ steps.key.outputs.key }}
+      - if: startsWith(github.ref, 'refs/tags/v')
+        name: Version from the tag
+        shell: bash
+        run: echo "VMEC_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - name: Build and test
+        shell: cmd
+        run: .\build.cmd
+      - if: startsWith(github.ref, 'refs/tags/v')
+        name: Package
+        shell: cmd
+        run: .venv\Scripts\cpack.exe --preset release --verbose
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: build/package/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag with a hyphen (v1.0.0-rc1) is a prerelease. A release's notes start at the previous
+          # release tag without one.
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          else
+            previous=$(git tag --list 'v*' --sort=-v:refname | grep -v -- - | grep -vxF "$GITHUB_REF_NAME" | head -n 1 || true)
+            if [[ -n "$previous" ]]; then flags+=(--notes-start-tag "$previous"); fi
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --generate-notes "${flags[@]}"

@@ -14,6 +14,9 @@ struct RuntimeStatus {
   enum class Replay { None, Saving, Saved, Failed };
 
   Mode mode = Mode::NoCallbacks;  // no callbacks: none for over 1 s, or none yet
+  // Why vm_aec does not register with the running VoiceMeeter ("VoiceMeeter (basic) is not
+  // supported", ...); empty while it may.
+  std::string refused;
   bool watchdog_latched = false;  // re-armed only by hand
   int stream_delay_ms = 0;
   std::string delay_mode;          // "fixed", "auto", "auto, first-run", ...

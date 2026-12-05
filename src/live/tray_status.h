@@ -14,17 +14,18 @@ constexpr size_t kTooltipChars = 127;
 std::string mode_text(const RuntimeStatus& status);
 
 // The mode; while connected, the stream delay with its mode against the echo delay, and ERLE, with
-// noise suppression (NS) on or off in AEC mode (bypass and the watchdog output the raw mic); the
-// latest replay save. Lines end in '\n' except the last; cut to kTooltipChars.
+// noise suppression (NS) on or off in AEC mode (bypass and the watchdog output the raw mic); while
+// registration is refused, why; the latest replay save. Lines end in '\n' except the last; cut to kTooltipChars.
 std::string tooltip_text(const RuntimeStatus& status);
 
 // When the tray notifies: only when echo cancellation is off without the user asking for it.
+// - Registration refused (RuntimeStatus::refused): once per reason.
 // - The watchdog latched: once per latch.
 // - No callbacks for kLostSeconds after callbacks had arrived: once per loss. Callbacks that have not
 //   arrived yet (VoiceMeeter starting after vm_aec at login) are not a loss.
 class TrayAlerts {
  public:
-  enum class Alert { None, WatchdogLatched, ConnectionLost };
+  enum class Alert { None, Refused, WatchdogLatched, ConnectionLost };
   // Longer than VoiceMeeter's restarts (18.5 s without callbacks closing and reopening it).
   static constexpr double kLostSeconds = 30.0;
 
@@ -32,6 +33,7 @@ class TrayAlerts {
   Alert update(double now, const RuntimeStatus& status);
 
  private:
+  std::string refused_reported_;
   bool latch_reported_ = false;
   bool connected_ = false;  // callbacks have arrived at least once
   bool quiet_ = false;
@@ -39,8 +41,8 @@ class TrayAlerts {
   bool loss_reported_ = false;
 };
 
-// The notification's title and text for an alert.
+// The notification's title and text for an alert raised on `status`.
 std::string alert_title(TrayAlerts::Alert alert);
-std::string alert_text(TrayAlerts::Alert alert);
+std::string alert_text(TrayAlerts::Alert alert, const RuntimeStatus& status);
 
 }  // namespace live

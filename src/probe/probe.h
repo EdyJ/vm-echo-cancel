@@ -108,6 +108,11 @@ class Probe {
 
   // Before registration: the captured streams also go to `replay`, recording or not.
   void set_replay(ReplayBuffer* replay) { replay_ = replay; }
+  // Before registration: the input and output insert channels captured.
+  void set_channels(Channels in_channels, Channels out_channels) {
+    capture_[0] = in_channels;
+    capture_[1] = out_channels;
+  }
 
   vmec::SpscRing<Event>& events() { return events_; }
   vmec::SpscRing<AudioBlock>* audio() { return audio_.get(); }
@@ -126,7 +131,7 @@ class Probe {
 
   vmec::SpscRing<Event> events_;
   std::unique_ptr<vmec::SpscRing<AudioBlock>> audio_;
-  const Channels capture_[2];  // indexed by Stream In and Out
+  Channels capture_[2];  // indexed by Stream In and Out
   BlockHook* const hook_;
   ReplayBuffer* replay_ = nullptr;
 

@@ -6,6 +6,7 @@
 // - the inserts held by another client: one error, retries every 10 s;
 // - a failing login: one error, retried at the next poll;
 // - a failing VBVMR_AudioCallbackStart: an error event;
+// - the before-register hook refusing: no registration, asked again every 10 s;
 // - close(): unregisters and logs out.
 
 #include "connection.h"
@@ -182,6 +183,27 @@ void test_start_failure() {
          "a failing start is an error event");
 }
 
+void test_refused() {
+  std::printf("before-register hook refusing, then accepting:\n");
+  g = Fake();
+  g.running = true;
+  const T_VBVMR_INTERFACE api = fake_api();
+  live::Connection c(api, fake_callback, nullptr);
+  int calls = 0;
+  bool accept = false;
+  c.set_before_register([&] {
+    ++calls;
+    return accept;
+  });
+  Clock clock;
+  clock.run(c, 25, true);
+  expect(g.registers == 0 && !c.registered() && calls == 3 && clock.events.empty(),
+         "refused: never registered, asked again every 10 s, no events of its own");
+  accept = true;
+  clock.run(c, 35, true);
+  expect(g.registers == 1 && c.registered() && calls == 4, "accepted: registers");
+}
+
 }  // namespace
 
 int main() {
@@ -189,6 +211,7 @@ int main() {
   test_reregister_timing();
   test_busy_and_login_failure();
   test_start_failure();
+  test_refused();
   if (!g_ok) return 1;
   std::printf("PASS\n");
   return 0;

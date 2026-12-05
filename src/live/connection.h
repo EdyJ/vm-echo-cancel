@@ -17,7 +17,8 @@ namespace live {
 // - VoiceMeeter running but no callbacks for reregister_seconds: unregisters, logs out, logs in
 //   and registers again. While that brings no callbacks, the wait doubles up to
 //   max_reregister_seconds.
-// - Another client holding the inserts: retries every busy_retry_seconds.
+// - Another client holding the inserts, or the before-register hook refusing: retries every
+//   busy_retry_seconds.
 // Main thread only; not real-time safe.
 class Connection {
  public:
@@ -47,8 +48,9 @@ class Connection {
   // Unregisters and logs out.
   void close(std::vector<Event>* events);
 
-  // Called with VoiceMeeter running, right before each registration attempt.
-  void set_before_register(std::function<void()> f) { before_register_ = std::move(f); }
+  // Called with VoiceMeeter running, right before each registration attempt; false skips the
+  // attempt, which is retried after busy_retry_seconds.
+  void set_before_register(std::function<bool()> f) { before_register_ = std::move(f); }
 
   bool registered() const { return registered_; }
   bool voicemeeter_running() const { return running_; }
@@ -63,7 +65,7 @@ class Connection {
   const T_VBVMR_VBAUDIOCALLBACK callback_;
   void* const user_;
   const Options options_;
-  std::function<void()> before_register_;
+  std::function<bool()> before_register_;
 
   double next_poll_ = -1e300;
   double next_register_ = -1e300;
