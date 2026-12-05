@@ -28,8 +28,10 @@ namespace live {
 
 struct RuntimeOptions {
   Config settings;  // command-line overrides applied
-  probe::Probe::Channels strip{0, 1};  // input insert channels processed
-  probe::Probe::Channels ref{0, 1};    // output insert channels used as the reference
+  // Input insert channels processed and output insert channels used as the reference; unset: the
+  // strip's and the reference bus's in the running VoiceMeeter's layout.
+  std::optional<probe::Probe::Channels> strip;
+  std::optional<probe::Probe::Channels> ref;
   std::filesystem::path config_file;
   bool config_created = false;  // the settings file was written with the defaults
   std::filesystem::path state_file;
@@ -46,8 +48,7 @@ struct RuntimeOptions {
 // Reads the settings file options.config_file (default: roaming_folder() / "vm_aec.ini", written
 // with the defaults when missing) into options.settings.
 bool load_settings(RuntimeOptions& options, std::string& error);
-// The insert channels of options.settings' strip and reference bus, and the state file when none
-// is set: local_folder() / "state.ini".
+// The state file when none is set: local_folder() / "state.ini".
 void apply_settings(RuntimeOptions& options);
 
 // vm_aec without a front end: echo cancellation in VoiceMeeter's callback, kept connected
@@ -98,7 +99,8 @@ class Runtime {
   void event(const char* kind, const char* format, ...);
   void say(const char* format, ...);
   bool drain_events();
-  void before_register();
+  // Selects the running VoiceMeeter's layout and the insert channels; false refuses to register.
+  bool before_register();
   void apply_pair(const DevicePair& pair, bool first);
   void save_state();
   void check_counters();
@@ -119,6 +121,9 @@ class Runtime {
   std::string dll_version_;
   probe::VoicemeeterInfo vm_;
   bool auto_delay_ = true;
+  const Layout* layout_ = &banana_layout();  // of the VoiceMeeter registered with, or assumed
+  probe::Probe::Channels strip_{0, 1}, ref_{0, 1};
+  std::optional<long> refused_type_;  // the VoiceMeeter type registration was refused for
 
   std::unique_ptr<LiveAec> live_;
   std::unique_ptr<probe::ReplayBuffer> replay_;

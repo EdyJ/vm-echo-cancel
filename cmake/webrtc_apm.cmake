@@ -44,6 +44,27 @@ set(_in_msvc_env
     "NINJA=${NINJA_EXECUTABLE}"
   cmd /c call "${_msvc_env_cmd}")
 
+# What the built library depends on. A build directory whose apm/ holds an install made from the
+# same inputs (restored from a CI cache, for instance) uses it as it is: in a fresh build tree the
+# ExternalProject steps would all run again.
+set(_patch "${CMAKE_CURRENT_LIST_DIR}/patches/0001-msvc-cxx17-designated-initializers.patch")
+file(SHA256 "${_patch}" _patch_hash)
+file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/msvc_env.cmd" _env_hash)
+file(SHA256 "${PROJECT_SOURCE_DIR}/requirements.txt" _tools_hash)
+file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" _script_hash)
+string(SHA256 _apm_key "${WEBRTC_APM_SHA256};${_patch_hash};${_env_hash};${_tools_hash};\
+${_script_hash};${_vctools_version};${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION};${_apm_root}")
+set(_apm_key_file "${_apm_install}/build-key.txt")
+file(WRITE "${CMAKE_BINARY_DIR}/apm-build-key.txt" "${_apm_key}")
+set(_apm_built_key "")
+if(EXISTS "${_apm_key_file}" AND EXISTS "${_apm_library}")
+  file(READ "${_apm_key_file}" _apm_built_key)
+endif()
+
+if(_apm_built_key STREQUAL _apm_key)
+  message(STATUS "webrtc-audio-processing: using the existing build in ${_apm_root}")
+  add_custom_target(webrtc_apm_build)
+else()
 # GIT_CEILING_DIRECTORIES keeps git apply from treating the extracted tree as part of this repo.
 ExternalProject_Add(webrtc_apm_build
   DOWNLOAD_DIR "${_apm_root}/dl"
@@ -57,8 +78,7 @@ ExternalProject_Add(webrtc_apm_build
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   PATCH_COMMAND
     "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${_apm_root}"
-    "${GIT_EXECUTABLE}" apply -p1
-      "${CMAKE_CURRENT_LIST_DIR}/patches/0001-msvc-cxx17-designated-initializers.patch"
+    "${GIT_EXECUTABLE}" apply -p1 "${_patch}"
   CONFIGURE_COMMAND
     ${_in_msvc_env} "${MESON_EXECUTABLE}" setup --reconfigure <BINARY_DIR> <SOURCE_DIR>
       --backend=ninja
@@ -72,6 +92,10 @@ ExternalProject_Add(webrtc_apm_build
   BUILD_BYPRODUCTS "${_apm_library}"
   USES_TERMINAL_CONFIGURE TRUE
   USES_TERMINAL_BUILD TRUE)
+ExternalProject_Add_Step(webrtc_apm_build build_key
+  COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_BINARY_DIR}/apm-build-key.txt" "${_apm_key_file}"
+  DEPENDEES install)
+endif()
 
 # Interface include directories must exist at configure time.
 file(MAKE_DIRECTORY "${_apm_install}/include/webrtc-audio-processing-2")

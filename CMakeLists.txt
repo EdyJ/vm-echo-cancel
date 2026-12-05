@@ -16,6 +16,7 @@ add_compile_options(/W4 /permissive- /utf-8)
 
 enable_testing()
 
+include(cmake/version.cmake)
 include(cmake/webrtc_apm.cmake)
 include(cmake/rnnoise.cmake)
 
@@ -26,3 +27,5 @@ add_subdirectory(src/vmremote)
 add_subdirectory(src/probe)
 add_subdirectory(src/live)
 add_subdirectory(tests)
+
+include(cmake/package.cmake)

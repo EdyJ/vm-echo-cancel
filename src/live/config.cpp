@@ -19,10 +19,15 @@ namespace live {
 namespace {
 
 constexpr int kMaxStreamDelayMs = 500;
-constexpr int kBananaStrips = 3;
-constexpr int kBananaBusChannels = 8;
-const char* const kBuses[] = {"A1", "A2", "A3", "B1", "B2"};
-constexpr int kPhysicalBuses = 3;
+constexpr int kBusChannels = 8;
+
+// VBVMR_GetVoicemeeterType 2 and 3. Potato's buffer layout is "Voicemeeter 8" in the SDK header.
+constexpr Layout kBanana{"Voicemeeter Banana", 3, 3, 2, true};
+constexpr Layout kPotato{"Voicemeeter Potato", 5, 5, 3, false};
+// The largest of each, for the settings file.
+constexpr int kMaxStrips = 5;
+constexpr int kMaxABuses = 5;
+constexpr int kMaxBBuses = 3;
 
 std::string upper(std::string s) {
   for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -93,6 +98,16 @@ std::filesystem::path folder_path(const std::string& value) {
   return std::filesystem::path(expanded);
 }
 
+// "A1".."A9" or "B1".."B9" in any case: the bus letter, upper case, and its number.
+bool parse_bus(const std::string& bus, char& kind, int& number) {
+  const std::string name = upper(bus);
+  if (name.size() != 2 || (name[0] != 'A' && name[0] != 'B') || name[1] < '1' || name[1] > '9')
+    return false;
+  kind = name[0];
+  number = name[1] - '0';
+  return true;
+}
+
 const char* stage_key(DelayState::Stage stage) { return stage_name(stage); }
 
 bool parse_stage(const std::string& text, DelayState::Stage& stage) {
@@ -107,42 +122,10 @@ bool parse_stage(const std::string& text, DelayState::Stage& stage) {
 
 }  // namespace
 
+// src/live/vm_aec.default.ini, embedded at configure time.
 const char* const kDefaultConfigText =
-    "; vm_aec settings. Command-line options override them.\n"
-    "; Lines starting with ; or # are comments.\n"
-    "\n"
-    "[routing]\n"
-    "; Hardware input strip processed by echo cancellation: 1, 2 or 3.\n"
-    "strip = 1\n"
-    "; Bus used as the echo reference, the one that reaches the speakers: A1, A2, A3, B1 or B2.\n"
-    "; Never route the processed strip to it.\n"
-    "reference = A1\n"
-    "\n"
-    "[aec]\n"
-    "; Echo delay reported to the echo canceller: auto, or a fixed value in ms.\n"
-    "; auto learns it for each pair of mic and speaker devices and keeps it in state.ini.\n"
-    "stream_delay = auto\n"
-    "\n"
-    "[ns]\n"
-    "; Noise suppression after echo cancellation: rnnoise, webrtc or off. The tray menu switches\n"
-    "; it on and off while running.\n"
-    "engine = rnnoise\n"
-    "; WebRTC's strength: low, moderate, high or very_high.\n"
-    "level = moderate\n"
-    "\n"
-    "[replay]\n"
-    "; Seconds of mic, reference and output kept in memory; s saves them for aec_harness --live.\n"
-    "seconds = 60\n"
-    "; Folder for the saved replays. Empty: %LOCALAPPDATA%\\vm-echo-cancel\\replays.\n"
-    "folder =\n"
-    "\n"
-    "[log]\n"
-    "; Folder of the event log, vm_aec.log. Empty: %LOCALAPPDATA%\\vm-echo-cancel\\logs.\n"
-    "; Environment variables such as %USERPROFILE% are expanded.\n"
-    "folder =\n"
-    "; Size in KB at which the log moves to vm_aec.1.log, and how many files to keep.\n"
-    "max_size_kb = 1024\n"
-    "files = 5\n";
+#include "default_config.inc"
+    ;
 
 bool parse_config(const std::string& text, Config& config, std::string& error) {
   std::vector<vmec::IniEntry> entries;
@@ -151,13 +134,16 @@ bool parse_config(const std::string& text, Config& config, std::string& error) {
     const std::string where = "line " + std::to_string(e.line) + ": ";
     const std::string name = e.section + "." + e.key;
     if (name == "routing.strip") {
-      if (!parse_int(e.value, 1, kBananaStrips, config.strip)) {
-        error = where + "strip must be 1, 2 or 3";
+      if (!parse_int(e.value, 1, kMaxStrips, config.strip)) {
+        error = where + "strip must be 1-" + std::to_string(kMaxStrips);
         return false;
       }
     } else if (name == "routing.reference") {
-      if (bus_index(e.value) < 0) {
-        error = where + "reference must be A1, A2, A3, B1 or B2";
+      char kind = 0;
+      int number = 0;
+      if (!parse_bus(e.value, kind, number) || number > (kind == 'A' ? kMaxABuses : kMaxBBuses)) {
+        error = where + "reference must be A1-A" + std::to_string(kMaxABuses) + " or B1-B" +
+                std::to_string(kMaxBBuses);
         return false;
       }
       config.reference = upper(e.value);
@@ -227,29 +213,55 @@ bool load_config(const std::filesystem::path& path, Config& config, bool& create
   return true;
 }
 
-bool strip_channels(int strip, probe::Probe::Channels& channels) {
-  if (strip < 1 || strip > kBananaStrips) return false;
+const Layout* layout_for(long type) {
+  switch (type) {
+    case 2: return &kBanana;
+    case 3: return &kPotato;
+    default: return nullptr;
+  }
+}
+
+const Layout& banana_layout() { return kBanana; }
+
+bool strip_channels(const Layout& layout, int strip, probe::Probe::Channels& channels) {
+  if (strip < 1 || strip > layout.strips) return false;
   channels = {2 * (strip - 1), 2 * (strip - 1) + 1};
   return true;
 }
 
-int bus_index(const std::string& bus) {
-  const std::string name = upper(bus);
-  for (int i = 0; i < static_cast<int>(std::size(kBuses)); ++i)
-    if (name == kBuses[i]) return i;
-  return -1;
+int bus_index(const Layout& layout, const std::string& bus) {
+  char kind = 0;
+  int number = 0;
+  if (!parse_bus(bus, kind, number)) return -1;
+  if (kind == 'A') return number <= layout.a_buses ? number - 1 : -1;
+  return number <= layout.b_buses ? layout.a_buses + number - 1 : -1;
 }
 
-bool bus_channels(const std::string& bus, probe::Probe::Channels& channels) {
-  const int index = bus_index(bus);
+bool bus_channels(const Layout& layout, const std::string& bus, probe::Probe::Channels& channels) {
+  const int index = bus_index(layout, bus);
   if (index < 0) return false;
-  channels = {kBananaBusChannels * index, kBananaBusChannels * index + 1};
+  channels = {kBusChannels * index, kBusChannels * index + 1};
   return true;
 }
 
 bool bus_is_physical(const std::string& bus) {
-  const int index = bus_index(bus);
-  return index >= 0 && index < kPhysicalBuses;
+  char kind = 0;
+  int number = 0;
+  return parse_bus(bus, kind, number) && kind == 'A';
+}
+
+std::string refusal(long type, const Config& config, bool strip_given, bool ref_given) {
+  const Layout* layout = layout_for(type);
+  if (layout == nullptr)
+    return (type == 1 ? std::string("VoiceMeeter (basic)")
+                      : "VoiceMeeter type " + std::to_string(type)) +
+           " is not supported; vm_aec needs Banana or Potato";
+  probe::Probe::Channels channels{};
+  if (!strip_given && !strip_channels(*layout, config.strip, channels))
+    return "strip " + std::to_string(config.strip) + " does not exist in " + layout->name;
+  if (!ref_given && !bus_channels(*layout, config.reference, channels))
+    return "bus " + config.reference + " does not exist in " + layout->name;
+  return "";
 }
 
 std::filesystem::path roaming_folder() { return known_folder(FOLDERID_RoamingAppData); }

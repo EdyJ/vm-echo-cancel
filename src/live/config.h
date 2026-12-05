@@ -13,8 +13,8 @@ namespace live {
 
 // vm_aec's settings file, vm_aec.ini. Command-line options override it.
 struct Config {
-  int strip = 1;                        // hardware input strip processed, 1-3
-  std::string reference = "A1";         // bus used as the echo reference
+  int strip = 1;                        // hardware input strip processed, 1-5
+  std::string reference = "A1";         // bus used as the echo reference, A1-A5 or B1-B3
   std::optional<int> stream_delay_ms;   // fixed; unset: auto
   vmec::NsSettings ns{vmec::NsEngine::kRnnoise, vmec::NsLevel::kModerate};
   int replay_seconds = 60;             // kept in memory for a replay save
@@ -35,13 +35,34 @@ bool parse_config(const std::string& text, Config& config, std::string& error);
 bool load_config(const std::filesystem::path& path, Config& config, bool& created,
                  std::string& error);
 
-// VoiceMeeter Banana's insert channels (L, R): hardware strips 1-3 in the input insert, buses A1-A3,
-// B1 and B2 in the output insert. False for anything else.
-bool strip_channels(int strip, probe::Probe::Channels& channels);
-bool bus_channels(const std::string& bus, probe::Probe::Channels& channels);
-// Bus[i] in VoiceMeeter's parameter names, or -1; whether it drives a device (A1-A3).
-int bus_index(const std::string& bus);
+// A VoiceMeeter type's hardware strips and buses. Insert channels (L, R): hardware strip n at
+// 2(n-1), 2(n-1)+1 in the input insert; buses A1, A2, ..., then B1, B2, ..., 8 channels each from 0
+// in the output insert.
+struct Layout {
+  const char* name;
+  int strips;     // hardware inputs
+  int a_buses;    // physical buses, A1..
+  int b_buses;    // virtual buses, B1..
+  bool verified;  // channel positions checked on a running VoiceMeeter; otherwise the SDK header's
+};
+
+// VBVMR_GetVoicemeeterType's 2 (Banana) and 3 (Potato); nullptr for basic VoiceMeeter (1) and
+// unknown types.
+const Layout* layout_for(long type);
+// The layout assumed before VoiceMeeter answers.
+const Layout& banana_layout();
+
+// The strip's or bus's insert channels in `layout`; false if it has no such strip or bus.
+bool strip_channels(const Layout& layout, int strip, probe::Probe::Channels& channels);
+bool bus_channels(const Layout& layout, const std::string& bus, probe::Probe::Channels& channels);
+// Bus[i] in VoiceMeeter's parameter names, or -1 if `layout` has no such bus.
+int bus_index(const Layout& layout, const std::string& bus);
+// An A bus, which drives a device.
 bool bus_is_physical(const std::string& bus);
+// Why vm_aec does not register with VoiceMeeter of `type` under `config`: a type without a layout,
+// or a strip or bus it lacks unless its channels are given (`strip_given`, `ref_given`). Empty if
+// it may register.
+std::string refusal(long type, const Config& config, bool strip_given, bool ref_given);
 
 // %APPDATA%\vm-echo-cancel, for the settings file; %LOCALAPPDATA%\vm-echo-cancel, for what vm_aec
 // writes. Empty if Windows does not report the folder.

@@ -76,6 +76,12 @@ class LiveAec : public probe::BlockHook {
   LiveAec(const LiveAec&) = delete;
   LiveAec& operator=(const LiveAec&) = delete;
 
+  // While no callback runs (before registration): the insert channels of the strip and the bus.
+  void set_channels(probe::Probe::Channels strip, probe::Probe::Channels ref) {
+    config_.strip = strip;
+    config_.ref = ref;
+  }
+
   // probe::BlockHook, callback thread.
   void on_starting(int32_t sample_rate, int32_t frames) override;
   probe::HookState on_in(const probe::BlockView& block) override;
@@ -130,7 +136,7 @@ class LiveAec : public probe::BlockHook {
   void take_pending();
   void publish_counters();
 
-  const LiveConfig config_;
+  LiveConfig config_;  // strip and ref change only while no callback runs
   int64_t qpc_frequency_ = 0;
 
   std::atomic<bool> bypass_;

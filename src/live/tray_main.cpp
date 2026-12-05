@@ -139,12 +139,12 @@ void update_icon(const live::RuntimeStatus& status) {
   Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
-void notify(live::TrayAlerts::Alert alert) {
+void notify(live::TrayAlerts::Alert alert, const live::RuntimeStatus& status) {
   NOTIFYICONDATAW data = icon_data();
   data.uFlags = NIF_INFO;
   data.dwInfoFlags = NIIF_WARNING;
   wcsncpy_s(data.szInfoTitle, wide(live::alert_title(alert)).c_str(), _TRUNCATE);
-  wcsncpy_s(data.szInfo, wide(live::alert_text(alert)).c_str(), _TRUNCATE);
+  wcsncpy_s(data.szInfo, wide(live::alert_text(alert, status)).c_str(), _TRUNCATE);
   Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
@@ -159,8 +159,9 @@ void poll() {
   } else if (g_app.icon_added) {
     update_icon(status);
   }
+  if (!g_app.icon_added) return;
   const live::TrayAlerts::Alert alert = g_app.alerts.update(now, status);
-  if (alert != live::TrayAlerts::Alert::None && g_app.icon_added) notify(alert);
+  if (alert != live::TrayAlerts::Alert::None) notify(alert, status);
 }
 
 // Stops the runtime, which writes the learned state and the summary, and removes the icon.

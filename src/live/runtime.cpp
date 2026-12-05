@@ -1,5 +1,7 @@
 #include "runtime.h"
 
+#include "version.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -53,14 +55,14 @@ std::string local_time_text() {
 }
 
 // The strip's and the reference bus's devices as VoiceMeeter names them; empty when it returns none.
-DevicePair device_pair(const T_VBVMR_INTERFACE& api, const Config& config) {
+DevicePair device_pair(const T_VBVMR_INTERFACE& api, const Layout& layout, const Config& config) {
   DevicePair pair;
   pair.strip_device =
       probe::parameter_string(api, "Strip[" + std::to_string(config.strip - 1) + "].device.name")
           .value_or("");
   if (bus_is_physical(config.reference))
     pair.reference_device =
-        probe::parameter_string(api, "Bus[" + std::to_string(bus_index(config.reference)) +
+        probe::parameter_string(api, "Bus[" + std::to_string(bus_index(layout, config.reference)) +
                                          "].device.name")
             .value_or("");
   else
@@ -118,8 +120,6 @@ bool load_settings(RuntimeOptions& options, std::string& error) {
 }
 
 void apply_settings(RuntimeOptions& options) {
-  strip_channels(options.settings.strip, options.strip);
-  bus_channels(options.settings.reference, options.ref);
   if (options.state_file.empty()) options.state_file = local_folder() / "state.ini";
 }
 
@@ -181,13 +181,17 @@ bool Runtime::start(std::string& error) {
   if (!log_.open(log_folder / "vm_aec.log", static_cast<uint64_t>(s.log_max_size_kb) * 1024,
                  s.log_files, error))
     return false;
-  event("start", "vm_aec started; settings %s%s; strip %d (input insert %d,%d), reference %s "
-        "(output insert %d,%d), stream delay %s; event log %s",
-        options_.config_file.u8string().c_str(),
-        options_.config_created ? " (written with the defaults)" : "", s.strip, options_.strip[0],
-        options_.strip[1], s.reference.c_str(), options_.ref[0], options_.ref[1],
+  event("start", "vm_aec %s started; settings %s%s; strip %d, reference %s, stream delay %s; "
+        "event log %s",
+        VMEC_VERSION, options_.config_file.u8string().c_str(),
+        options_.config_created ? " (written with the defaults)" : "", s.strip,
+        s.reference.c_str(),
         auto_delay_ ? "auto" : (std::to_string(*s.stream_delay_ms) + " ms").c_str(),
         log_.path().u8string().c_str());
+  if (options_.strip) strip_ = *options_.strip;
+  else strip_channels(*layout_, s.strip, strip_);
+  if (options_.ref) ref_ = *options_.ref;
+  else bus_channels(*layout_, s.reference, ref_);
 
   const auto dir = vmremote::find_install_dir();
   if (!dir) {
@@ -225,8 +229,8 @@ bool Runtime::start(std::string& error) {
     vmec::set_filter_blocks(config.aec, reach_blocks(seed_.far_end_ms, *s.stream_delay_ms));
   }
   config.aec.ns = s.ns;
-  config.strip = options_.strip;
-  config.ref = options_.ref;
+  config.strip = strip_;
+  config.ref = ref_;
   config.bypass = options_.bypass;
   live_ = std::make_unique<LiveAec>(config, 48000, 192);
   const int ns_delay = std::max(0, live_->ns_delay_samples());
@@ -248,14 +252,13 @@ bool Runtime::start(std::string& error) {
         (s.replay_seconds + probe::ReplayBuffer::kSlackSeconds) * 48000.0 * probe::kStreams *
             probe::kCaptureChannels * sizeof(float) / 1e6,
         replay_folder_.u8string().c_str());
-  probe_ = std::make_unique<probe::Probe>(options_.record, options_.strip, options_.ref,
-                                          live_.get(), kAudioSlots);
+  probe_ = std::make_unique<probe::Probe>(options_.record, strip_, ref_, live_.get(), kAudioSlots);
   probe_->set_replay(replay_.get());
   worker_ = std::make_unique<Worker>(*live_, options_.calibrate);
   worker_->start();
 
   connection_ = std::make_unique<Connection>(*api_, &probe::Probe::callback, probe_.get());
-  connection_->set_before_register([this] { before_register(); });
+  connection_->set_before_register([this] { return before_register(); });
   hour_ = std::make_unique<Hour>();
   next_status_ = kStatusSeconds;
   next_state_save_ = kStateSaveSeconds;
@@ -263,14 +266,38 @@ bool Runtime::start(std::string& error) {
   return true;
 }
 
-void Runtime::before_register() {
+bool Runtime::before_register() {
+  long type = 0;
+  if (refused_type_ && api_->VBVMR_GetVoicemeeterType(&type) == 0 && type == *refused_type_)
+    return false;
   probe::read_info(*api_, vm_);
   event("config", "VoiceMeeter: %s %s%s; Patch Insert strip 1 L, R: %s", vm_.type_name.c_str(),
         vm_.version.c_str(),
         vm_.parameters_ready ? "" : " (parameters not updated after login; may be stale)",
         vm_.patch_insert.c_str());
+  const Layout* layout = layout_for(vm_.type);
+  const std::string refused =
+      refusal(vm_.type, options_.settings, options_.strip.has_value(), options_.ref.has_value());
+  status_.refused = refused;
+  if (!refused.empty()) {
+    refused_type_ = vm_.type;
+    event("error", "%s; not registering", refused.c_str());
+    return false;
+  }
+  refused_type_.reset();
+  layout_ = layout;
+  const Config& s = options_.settings;
+  if (!options_.strip) strip_channels(*layout_, s.strip, strip_);
+  if (!options_.ref) bus_channels(*layout_, s.reference, ref_);
+  probe_->set_channels(strip_, ref_);
+  live_->set_channels(strip_, ref_);
+  event("config", "%s channel map%s: strip %d = input insert %d,%d, reference %s = output insert "
+        "%d,%d%s",
+        layout_->name, layout_->verified ? "" : " from the SDK header, not verified", s.strip,
+        strip_[0], strip_[1], s.reference.c_str(), ref_[0], ref_[1],
+        options_.strip || options_.ref ? " (channels given on the command line)" : "");
   if (auto_delay_) {
-    const DevicePair pair = device_pair(*api_, options_.settings);
+    const DevicePair pair = device_pair(*api_, *layout_, options_.settings);
     if (!pair_known_ || !(pair == pair_)) apply_pair(pair, !pair_known_);
   }
   if (options_.record && writer_ == nullptr) {
@@ -284,8 +311,8 @@ void Runtime::before_register() {
     probe::CaptureInfo info;
     info.out_dir = options_.record_dir;
     info.base_name = options_.record_base_name;
-    info.in_channels = options_.strip;
-    info.out_channels = options_.ref;
+    info.in_channels = strip_;
+    info.out_channels = ref_;
     info.voicemeeter_type = vm_.type_name;
     info.voicemeeter_version = vm_.version;
     info.remote_dll = library_.dll_path().u8string();
@@ -294,6 +321,7 @@ void Runtime::before_register() {
     writer_ = std::make_unique<probe::CaptureWriter>(*probe_, std::move(info));
     writer_->start();
   }
+  return true;
 }
 
 std::string Runtime::describe_pair(const DelayState& state) const {
@@ -584,7 +612,7 @@ void Runtime::poll() {
 
   if (auto_delay_ && pair_known_ && connection_->voicemeeter_running() &&
       api_->VBVMR_IsParametersDirty() == 1) {
-    const DevicePair pair = device_pair(*api_, options_.settings);
+    const DevicePair pair = device_pair(*api_, *layout_, options_.settings);
     if (!(pair == pair_)) apply_pair(pair, false);
   }
 
@@ -678,8 +706,8 @@ void Runtime::save_replay() {
   ReplayContext context;
   context.folder = replay_folder_;
   context.base_name = probe::local_timestamp() + "_replay";
-  context.in_channels = options_.strip;
-  context.out_channels = options_.ref;
+  context.in_channels = strip_;
+  context.out_channels = ref_;
   context.voicemeeter_type = vm_.type_name;
   context.voicemeeter_version = vm_.version;
   context.remote_dll = library_.dll_path().u8string();

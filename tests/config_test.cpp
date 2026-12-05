@@ -1,7 +1,10 @@
 // vm_aec's settings and state files:
 // - the default settings text parses to the defaults; values, case and a UTF-8 BOM; unknown keys and
 //   invalid values fail and name the line;
-// - Banana's channel layout for strips and buses;
+// - Banana's and Potato's channel layouts for strips and buses, none for basic VoiceMeeter or an
+//   unknown type; strips 1-5 and buses A1-A5, B1-B3 in the settings;
+// - registration refused for basic VoiceMeeter, an unknown type, and a strip or bus the type lacks
+//   unless its channels are given;
 // - load_config() writes the default file when there is none;
 // - state.ini: two device pairs with non-ASCII names and an '=' in a name, every field, round trip
 //   through save() and load(); put() replaces a pair and keeps the 16 most recent;
@@ -89,8 +92,11 @@ void test_config() {
   std::printf("rejected:\n");
   expect(fails_with("[log]\nfiles = 0\n", "files must be"), "0 log files rejected");
   expect(fails_with("[replay]\nseconds = 5\n", "seconds must be"), "5 s replay rejected");
-  expect(fails_with("[routing]\nstrip = 4\n", "line 2"), "strip 4 rejected");
-  expect(fails_with("[routing]\nreference = A4\n", "reference must be"), "A4 rejected");
+  expect(fails_with("[routing]\nstrip = 6\n", "line 2: strip must be 1-5"), "strip 6 rejected");
+  expect(fails_with("[routing]\nreference = A6\n", "reference must be A1-A5 or B1-B3"),
+         "A6 rejected");
+  expect(fails_with("[routing]\nreference = B4\n", "reference must be"), "B4 rejected");
+  expect(fails_with("[routing]\nreference = C1\n", "reference must be"), "C1 rejected");
   expect(fails_with("[aec]\nstream_delay = 501\n", "stream_delay must be"), "501 ms rejected");
   expect(fails_with("[aec]\nstream_delay = 44 ms\n", "stream_delay must be"), "44 ms rejected");
   expect(fails_with("[aec]\n\nstreamdelay = 44\n", "line 3: unknown setting"), "typo rejected");
@@ -98,17 +104,66 @@ void test_config() {
   expect(fails_with("[ns]\nengine = deepfilter\n", "engine must be"), "unknown engine rejected");
   expect(fails_with("[ns]\nlevel = max\n", "level must be"), "unknown level rejected");
   expect(fails_with("strip\n", "expected key = value"), "line without = rejected");
+
+  Config potato;
+  expect(live::parse_config("[routing]\nstrip = 5\nreference = b3\n", potato, error) &&
+             potato.strip == 5 && potato.reference == "B3",
+         "Potato's strip 5 and B3 accepted");
 }
 
 void test_channels() {
+  expect(live::layout_for(1) == nullptr && live::layout_for(0) == nullptr &&
+             live::layout_for(4) == nullptr,
+         "basic VoiceMeeter and unknown types have no layout");
+  const live::Layout* banana = live::layout_for(2);
+  const live::Layout* potato = live::layout_for(3);
+  expect(banana == &live::banana_layout() && banana->verified, "type 2 is Banana, verified");
+  expect(potato != nullptr && !potato->verified, "type 3 is Potato, from the SDK header");
+  if (banana == nullptr || potato == nullptr) return;
+
   probe::Probe::Channels c{};
-  expect(live::strip_channels(1, c) && c[0] == 0 && c[1] == 1, "strip 1 = 0, 1");
-  expect(live::strip_channels(3, c) && c[0] == 4 && c[1] == 5, "strip 3 = 4, 5");
-  expect(!live::strip_channels(4, c), "no strip 4");
-  expect(live::bus_channels("A1", c) && c[0] == 0 && c[1] == 1, "A1 = 0, 1");
-  expect(live::bus_channels("B2", c) && c[0] == 32 && c[1] == 33, "B2 = 32, 33");
-  expect(live::bus_index("a3") == 2 && live::bus_is_physical("A3") && !live::bus_is_physical("B1"),
-         "A3 is Bus[2] and physical, B1 virtual");
+  expect(live::strip_channels(*banana, 1, c) && c[0] == 0 && c[1] == 1, "Banana strip 1 = 0, 1");
+  expect(live::strip_channels(*banana, 3, c) && c[0] == 4 && c[1] == 5, "Banana strip 3 = 4, 5");
+  expect(!live::strip_channels(*banana, 4, c), "Banana: no strip 4");
+  expect(live::bus_channels(*banana, "A1", c) && c[0] == 0 && c[1] == 1, "Banana A1 = 0, 1");
+  expect(live::bus_channels(*banana, "B1", c) && c[0] == 24 && c[1] == 25, "Banana B1 = 24, 25");
+  expect(live::bus_channels(*banana, "B2", c) && c[0] == 32 && c[1] == 33, "Banana B2 = 32, 33");
+  expect(!live::bus_channels(*banana, "A4", c) && !live::bus_channels(*banana, "B3", c),
+         "Banana: no A4, no B3");
+  expect(live::bus_index(*banana, "a3") == 2 && live::bus_index(*banana, "B2") == 4,
+         "Banana A3 is Bus[2], B2 Bus[4]");
+
+  expect(live::strip_channels(*potato, 5, c) && c[0] == 8 && c[1] == 9, "Potato strip 5 = 8, 9");
+  expect(!live::strip_channels(*potato, 6, c), "Potato: no strip 6");
+  expect(live::bus_channels(*potato, "A1", c) && c[0] == 0 && c[1] == 1, "Potato A1 = 0, 1");
+  expect(live::bus_channels(*potato, "A5", c) && c[0] == 32 && c[1] == 33, "Potato A5 = 32, 33");
+  expect(live::bus_channels(*potato, "B1", c) && c[0] == 40 && c[1] == 41, "Potato B1 = 40, 41");
+  expect(live::bus_channels(*potato, "B3", c) && c[0] == 56 && c[1] == 57, "Potato B3 = 56, 57");
+  expect(live::bus_index(*potato, "B1") == 5 && live::bus_index(*potato, "B3") == 7,
+         "Potato B1 is Bus[5], B3 Bus[7]");
+
+  expect(live::bus_is_physical("A5") && !live::bus_is_physical("B1"), "A buses physical, B virtual");
+}
+
+void test_refusal() {
+  Config config;
+  expect(live::refusal(2, config, false, false).empty() &&
+             live::refusal(3, config, false, false).empty(),
+         "strip 1 and A1 on Banana and Potato");
+  const std::string basic = live::refusal(1, config, false, false);
+  std::printf("  type 1 -> %s\n", basic.c_str());
+  expect(basic.find("VoiceMeeter (basic) is not supported") == 0, "basic VoiceMeeter refused");
+  expect(live::refusal(9, config, true, true).find("type 9 is not supported") != std::string::npos,
+         "an unknown type refused, channels given or not");
+  config.strip = 4;
+  config.reference = "B3";
+  const std::string strip4 = live::refusal(2, config, false, false);
+  std::printf("  Banana, strip 4 -> %s\n", strip4.c_str());
+  expect(strip4 == "strip 4 does not exist in Voicemeeter Banana", "Banana: strip 4 refused");
+  expect(live::refusal(2, config, true, false) == "bus B3 does not exist in Voicemeeter Banana",
+         "Banana: B3 refused");
+  expect(live::refusal(2, config, true, true).empty(), "channels given: not checked");
+  expect(live::refusal(3, config, false, false).empty(), "Potato: strip 4 and B3");
 }
 
 void test_load_creates() {
@@ -255,6 +310,7 @@ void test_store_unchanged() {
 int main() {
   test_config();
   test_channels();
+  test_refusal();
   test_load_creates();
   test_state();
   test_state_utf8();
