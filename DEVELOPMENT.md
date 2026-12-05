@@ -1,6 +1,6 @@
 # vm-echo-cancel: development
 
-Building, testing and releasing vm-echo-cancel, and how it works inside. The user guide is [`package/README.txt`](package/README.txt); the plan and milestones live in the issue tracker.
+Building, testing and releasing vm-echo-cancel, and how it works inside. The user guide is [`package/README.txt`](package/README.txt); the design and its history are in [`docs/DESIGN.md`](docs/DESIGN.md).
 
 vm-echo-cancel is system-wide acoustic echo cancellation as a VoiceMeeter add-on: the mic strip runs through WebRTC AEC3 with a VoiceMeeter output bus as the echo reference.
 
