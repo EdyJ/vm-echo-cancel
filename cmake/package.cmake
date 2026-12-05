@@ -1,10 +1,12 @@
 # The release package: vm-echo-cancel-<version>-win64.zip with vm_aec, vm_aec_console, the VC++
-# runtime DLLs they import (app-local), vm_aec.default.ini, README.txt and THIRD-PARTY-NOTICES.txt.
+# runtime DLLs they import (app-local), vm_aec.default.ini, README.txt, LICENSE.txt and
+# THIRD-PARTY-NOTICES.txt.
 # Installing writes the notices from the dependencies' license files and fails if a binary imports
 # a DLL that is neither installed alongside nor part of Windows (cmake/package_install.cmake).
 
 install(TARGETS vm_aec vm_aec_console RUNTIME DESTINATION .)
 install(FILES src/live/vm_aec.default.ini package/README.txt DESTINATION .)
+install(FILES LICENSE DESTINATION . RENAME LICENSE.txt)
 
 # The redistributable VC++ runtime of the compiler in use, from its VS instance's Redist folder.
 set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)

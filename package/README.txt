@@ -245,5 +245,6 @@ the same time.
 3. To remove settings, learned delays, logs and replays as well, delete
    %APPDATA%\vm-echo-cancel and %LOCALAPPDATA%\vm-echo-cancel.
 
-The licenses of the third-party software in vm_aec are in
+vm-echo-cancel is released under the MIT License, in LICENSE.txt. The
+licenses of the third-party software in vm_aec are in
 THIRD-PARTY-NOTICES.txt.
