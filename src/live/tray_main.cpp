@@ -79,6 +79,13 @@ std::filesystem::path module_path() {
   }
 }
 
+// Seconds on a clock that stops while the machine sleeps, unlike Runtime::seconds().
+double awake_seconds() {
+  ULONGLONG t = 0;
+  QueryUnbiasedInterruptTime(&t);
+  return t / 1e7;
+}
+
 // A 32-bit icon with alpha from tray_icon_pixels().
 HICON make_icon(Mode mode, int size) {
   const std::vector<uint32_t> pixels = live::tray_icon_pixels(mode, size);
@@ -160,7 +167,7 @@ void poll() {
     update_icon(status);
   }
   if (!g_app.icon_added) return;
-  const live::TrayAlerts::Alert alert = g_app.alerts.update(now, status);
+  const live::TrayAlerts::Alert alert = g_app.alerts.update(awake_seconds(), status);
   if (alert != live::TrayAlerts::Alert::None) notify(alert, status);
 }
 

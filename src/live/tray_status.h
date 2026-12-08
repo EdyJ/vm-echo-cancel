@@ -29,7 +29,8 @@ class TrayAlerts {
   // Longer than VoiceMeeter's restarts (18.5 s without callbacks closing and reopening it).
   static constexpr double kLostSeconds = 30.0;
 
-  // Main thread, with `now` in seconds on any steady clock; one alert per call at most.
+  // Main thread, with `now` in seconds on a steady clock that stops while the machine sleeps, or a
+  // sleep counts as time without callbacks; one alert per call at most.
   Alert update(double now, const RuntimeStatus& status);
 
  private:
