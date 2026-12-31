@@ -157,6 +157,13 @@ bool parse_config(const std::string& text, Config& config, std::string& error) {
         error = where + "stream_delay must be auto or 0-" + std::to_string(kMaxStreamDelayMs);
         return false;
       }
+    } else if (name == "aec.nearend_threshold") {
+      double threshold = 0.0;
+      if (!parse_double(e.value, threshold) || !(threshold >= 0.0 && threshold <= 1.0)) {
+        error = where + "nearend_threshold must be 0-1";
+        return false;
+      }
+      config.nearend_threshold = threshold;
     } else if (name == "ns.engine") {
       if (!vmec::parse_ns_engine(lower(e.value), config.ns.engine)) {
         error = where + "engine must be rnnoise, webrtc or off";

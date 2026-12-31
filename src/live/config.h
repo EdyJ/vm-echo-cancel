@@ -16,6 +16,7 @@ struct Config {
   int strip = 1;                        // hardware input strip processed, 1-5
   std::string reference = "A1";         // bus used as the echo reference, A1-A5 or B1-B3
   std::optional<int> stream_delay_ms;   // fixed; unset: auto
+  double nearend_threshold = 0.25;      // echo to near-end power ratio, 0-1
   vmec::NsSettings ns{vmec::NsEngine::kRnnoise, vmec::NsLevel::kModerate};
   int replay_seconds = 60;             // kept in memory for a replay save
   std::filesystem::path replay_folder;  // empty: local_folder() / "replays"

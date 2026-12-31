@@ -58,6 +58,9 @@ int configured_filter_blocks(const AecSettings& settings);
 // Sets the refined and coarse filters and their initial phases to `blocks` in both AEC3
 // configurations.
 void set_filter_blocks(AecSettings& settings, int blocks);
+// Sets the echo to near-end power ratio below which AEC3 takes the near end as dominant and relaxes
+// its suppressor, in both AEC3 configurations.
+void set_nearend_threshold(AecSettings& settings, float threshold);
 
 // The delay the engines add on top of AecProcessor::latency_samples(), in samples: APM's own
 // (AEC3's block framing and band splitting), measured as the lag that best aligns the output with

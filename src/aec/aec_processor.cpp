@@ -73,6 +73,12 @@ void set_filter_blocks(AecSettings& settings, int blocks) {
   }
 }
 
+void set_nearend_threshold(AecSettings& settings, float threshold) {
+  settings.aec3.suppressor.dominant_nearend_detection.enr_threshold = threshold;
+  if (settings.aec3_multichannel)
+    settings.aec3_multichannel->suppressor.dominant_nearend_detection.enr_threshold = threshold;
+}
+
 AecSettings recommended_aec_settings() {
   AecSettings s;
   s.reset_after_pause = false;

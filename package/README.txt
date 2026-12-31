@@ -150,6 +150,9 @@ explained in the file:
   [routing] reference    echo reference bus: A1-A3, B1, B2 on Banana;
                          A1-A5, B1-B3 on Potato
   [aec] stream_delay     auto, or a fixed value in ms (below)
+  [aec] nearend_threshold
+                         how easily echo suppression relaxes while you
+                         talk, 0-1 (below)
   [ns] engine            rnnoise, webrtc or off
   [ns] level             strength of the webrtc engine
   [replay] seconds       length of the replay kept in memory
@@ -167,6 +170,11 @@ runs.
 - A fixed value never changes. The log warns while the measured echo delay
   comes within 1 ms of it; echo arriving earlier than the stream delay is not
   cancelled. Lower the value if that happens.
+
+The near-end threshold decides when vm_aec takes the sound in the microphone
+as your voice and relaxes the echo suppression. If the others hear bits of
+themselves, lower it from 0.25 to 0.1, then to 0.05 or 0.02. The lower it is,
+the more your voice is cut while both sides talk.
 
 
 7. When someone hears themselves
