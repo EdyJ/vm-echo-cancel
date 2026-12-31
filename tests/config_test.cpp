@@ -14,6 +14,7 @@
 // - store() leaves state.ini untouched while a learned state is unchanged, also after a reload,
 //   and writes it when the delay moves.
 
+#include "aec_processor.h"
 #include "config.h"
 
 #include <chrono>
@@ -60,6 +61,21 @@ void test_config() {
   expect(live::parse_config("[aec]\nstream_delay = AUTO\n", custom, error) &&
              !custom.stream_delay_ms && custom.strip == 2,
          "AUTO; other settings keep their value");
+  const vmec::AecSettings recommended = vmec::recommended_aec_settings();
+  const auto nearend_threshold = [](const webrtc::EchoCanceller3Config& c) {
+    return c.suppressor.dominant_nearend_detection.enr_threshold;
+  };
+  expect(config.nearend_threshold == nearend_threshold(recommended.aec3) &&
+             config.nearend_threshold == nearend_threshold(*recommended.aec3_multichannel),
+         "near-end threshold default: the recommended settings'");
+  expect(live::parse_config("[aec]\nnearend_threshold = 0.1\n", custom, error) &&
+             custom.nearend_threshold == 0.1,
+         "near-end threshold 0.1");
+  vmec::AecSettings changed = recommended;
+  vmec::set_nearend_threshold(changed, 0.1f);
+  expect(nearend_threshold(changed.aec3) == 0.1f &&
+             nearend_threshold(*changed.aec3_multichannel) == 0.1f,
+         "near-end threshold set in both AEC3 configurations");
 
   Config log;
   expect(live::parse_config("[log]\nfolder = D:\\Registros\\Micr\xC3\xB3" "fono\nmax_size_kb = 64\n"
@@ -99,6 +115,10 @@ void test_config() {
   expect(fails_with("[routing]\nreference = C1\n", "reference must be"), "C1 rejected");
   expect(fails_with("[aec]\nstream_delay = 501\n", "stream_delay must be"), "501 ms rejected");
   expect(fails_with("[aec]\nstream_delay = 44 ms\n", "stream_delay must be"), "44 ms rejected");
+  expect(fails_with("[aec]\nnearend_threshold = 1.5\n", "nearend_threshold must be 0-1"),
+         "near-end threshold 1.5 rejected");
+  expect(fails_with("[aec]\nnearend_threshold = 0,1\n", "nearend_threshold must be 0-1"),
+         "decimal comma rejected");
   expect(fails_with("[aec]\n\nstreamdelay = 44\n", "line 3: unknown setting"), "typo rejected");
   expect(fails_with("[routing\n", "line 1"), "bad header rejected");
   expect(fails_with("[ns]\nengine = deepfilter\n", "engine must be"), "unknown engine rejected");

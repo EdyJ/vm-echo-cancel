@@ -228,15 +228,16 @@ bool Runtime::start(std::string& error) {
     config.aec.stream_delay_ms = *s.stream_delay_ms;
     vmec::set_filter_blocks(config.aec, reach_blocks(seed_.far_end_ms, *s.stream_delay_ms));
   }
+  vmec::set_nearend_threshold(config.aec, static_cast<float>(s.nearend_threshold));
   config.aec.ns = s.ns;
   config.strip = strip_;
   config.ref = ref_;
   config.bypass = options_.bypass;
   live_ = std::make_unique<LiveAec>(config, 48000, 192);
   const int ns_delay = std::max(0, live_->ns_delay_samples());
-  event("config", "AEC: recommended settings, %s; output delay %d samples (FIFO %d + APM %d + "
-        "noise suppression %d) at 48 kHz / 192",
-        blocks_text(live_->stream_delay_ms(), live_->filter_blocks()).c_str(),
+  event("config", "AEC: recommended settings, %s, near-end threshold %g; output delay %d samples "
+        "(FIFO %d + APM %d + noise suppression %d) at 48 kHz / 192",
+        blocks_text(live_->stream_delay_ms(), live_->filter_blocks()).c_str(), s.nearend_threshold,
         live_->latency_samples() + live_->engine_delay_samples(), live_->latency_samples(),
         live_->engine_delay_samples() - ns_delay, ns_delay);
   if (s.ns.engine == vmec::NsEngine::kOff)
