@@ -33,7 +33,7 @@ constexpr UINT kPollMs = 50;
 constexpr double kAddRetrySeconds = 1.0;
 constexpr int kModes = 4;
 
-enum Command : UINT { kBypass = 1, kNoiseSuppression, kRearm, kSaveReplay, kOpenLogs, kOpenSettings, kAutostart, kQuit };
+enum Command : UINT { kBypass = 1, kNoiseSuppression, kRearm, kSaveReplay, kOpenLogs, kOpenSettings, kAutostart, kRestart, kQuit };
 
 struct App {
   std::unique_ptr<live::Runtime> runtime;
@@ -49,6 +49,7 @@ struct App {
   live::TrayAlerts alerts;
   bool menu_open = false;
   bool stopped = false;
+  bool restart = false;
 };
 
 App g_app;
@@ -190,6 +191,22 @@ void open(const std::filesystem::path& path) {
   if (result <= 32) error_box("cannot open " + path.u8string());
 }
 
+// Starts this executable again, once the runtime has stopped.
+void start_again() {
+  g_app.runtime.reset();
+  live::release_instance();
+  STARTUPINFOW startup{};
+  startup.cb = sizeof startup;
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(g_app.exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+                      &startup, &process)) {
+    error_box("cannot start " + g_app.exe.u8string() + " (" + std::to_string(GetLastError()) + ")");
+    return;
+  }
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+}
+
 void run_command(UINT command) {
   if (g_app.stopped) return;
   live::Runtime& runtime = *g_app.runtime;
@@ -205,6 +222,17 @@ void run_command(UINT command) {
       if (!live::set_autostart(g_app.exe, !live::autostart_enabled(g_app.exe), error))
         error_box(error);
       break;
+    case kRestart: {
+      live::RuntimeOptions next;
+      if (!live::load_settings(next, error)) {
+        error_box(error);
+        break;
+      }
+      g_app.restart = true;
+      shut_down();
+      DestroyWindow(g_app.window);
+      break;
+    }
     case kQuit:
       shut_down();
       DestroyWindow(g_app.window);
@@ -230,10 +258,11 @@ void show_menu() {
   AppendMenuW(menu, MF_STRING | (saving ? MF_GRAYED : 0), kSaveReplay, L"Save replay");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kOpenLogs, L"Open log folder");
-  AppendMenuW(menu, MF_STRING, kOpenSettings, L"Open settings (applied at the next start)");
+  AppendMenuW(menu, MF_STRING, kOpenSettings, L"Open settings (applied at restart)");
   AppendMenuW(menu, MF_STRING | (live::autostart_enabled(g_app.exe) ? MF_CHECKED : 0), kAutostart,
               L"Start at login");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kRestart, L"Restart");
   AppendMenuW(menu, MF_STRING, kQuit, L"Quit");
 
   POINT at{};
@@ -352,6 +381,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   shut_down();
   for (HICON icon : g_app.icons)
     if (icon != nullptr) DestroyIcon(icon);
+  if (g_app.restart) start_again();
   CoUninitialize();
   return 0;
 }

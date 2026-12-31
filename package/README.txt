@@ -131,6 +131,8 @@ Menu:
   Open log folder
   Open settings          applied at the next start of vm_aec
   Start at login
+  Restart                applies changed settings; the microphone goes out
+                         unprocessed until vm_aec is running again
   Quit
 
 vm_aec notifies only when echo cancellation is off without you asking for
@@ -142,8 +144,9 @@ or no audio from VoiceMeeter for 30 seconds after it had been running.
 -----------
 
 "Open settings" in the menu opens vm_aec.ini in your editor. Changes apply
-the next time vm_aec starts (Quit, then run vm_aec.exe). Each setting is
-explained in the file:
+the next time vm_aec starts: choose Restart in the menu. If the file has an
+error, Restart shows it and vm_aec keeps running with the settings it has.
+Each setting is explained in the file:
 
   [routing] strip        hardware input processed: 1-3 on Banana, 1-5 on
                          Potato
